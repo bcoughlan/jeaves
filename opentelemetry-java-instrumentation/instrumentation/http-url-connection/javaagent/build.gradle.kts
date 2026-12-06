@@ -7,3 +7,7 @@ muzzle {
     coreJdk.set(true)
   }
 }
+
+dependencies {
+  bootstrap(project(":instrumentation:jeaves:bootstrap"))
+}

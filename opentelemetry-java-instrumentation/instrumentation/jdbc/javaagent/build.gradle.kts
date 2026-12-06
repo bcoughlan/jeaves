@@ -15,6 +15,7 @@ muzzle {
 
 dependencies {
   bootstrap(project(":instrumentation:jdbc:bootstrap"))
+  bootstrap(project(":instrumentation:jeaves:bootstrap"))
   implementation(project(":instrumentation:jdbc:javaagent-common"))
   compileOnly(
     project(

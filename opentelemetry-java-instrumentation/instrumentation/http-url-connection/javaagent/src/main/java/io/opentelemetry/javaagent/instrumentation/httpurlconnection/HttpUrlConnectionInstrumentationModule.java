@@ -5,7 +5,7 @@
 
 package io.opentelemetry.javaagent.instrumentation.httpurlconnection;
 
-import static java.util.Collections.singletonList;
+import static java.util.Arrays.asList;
 
 import com.google.auto.service.AutoService;
 import io.opentelemetry.javaagent.extension.instrumentation.InstrumentationModule;
@@ -23,6 +23,7 @@ public class HttpUrlConnectionInstrumentationModule extends InstrumentationModul
 
   @Override
   public List<TypeInstrumentation> typeInstrumentations() {
-    return singletonList(new HttpUrlConnectionInstrumentation());
+    return asList(
+        new HttpUrlConnectionInstrumentation(), new JeavesHttpUrlConnectionInstrumentation());
   }
 }

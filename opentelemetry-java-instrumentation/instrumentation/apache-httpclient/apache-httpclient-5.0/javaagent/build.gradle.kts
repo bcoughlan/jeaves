@@ -12,6 +12,7 @@ muzzle {
 }
 
 dependencies {
+  bootstrap(project(":instrumentation:jeaves:bootstrap"))
   library("org.apache.httpcomponents.client5:httpclient5:5.0")
   // https://issues.apache.org/jira/browse/HTTPCORE-653
   testImplementation("org.apache.httpcomponents.core5:httpcore5:5.0.3")

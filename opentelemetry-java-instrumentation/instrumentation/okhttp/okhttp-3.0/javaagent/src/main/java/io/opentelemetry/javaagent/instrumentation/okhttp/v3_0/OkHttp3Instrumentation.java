@@ -7,11 +7,13 @@ package io.opentelemetry.javaagent.instrumentation.okhttp.v3_0;
 
 import static io.opentelemetry.javaagent.instrumentation.okhttp.v3_0.OkHttp3Singletons.connectionErrorInterceptor;
 import static io.opentelemetry.javaagent.instrumentation.okhttp.v3_0.OkHttp3Singletons.contextInterceptor;
+import static io.opentelemetry.javaagent.instrumentation.okhttp.v3_0.OkHttp3Singletons.jeavesInterceptor;
 import static io.opentelemetry.javaagent.instrumentation.okhttp.v3_0.OkHttp3Singletons.tracingInterceptor;
 import static net.bytebuddy.matcher.ElementMatchers.isConstructor;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 
 import io.opentelemetry.javaagent.bootstrap.CallDepth;
+import io.opentelemetry.javaagent.bootstrap.jeaves.Jeaves;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
 import javax.annotation.Nullable;
@@ -52,6 +54,9 @@ class OkHttp3Instrumentation implements TypeInstrumentation {
       if (!builder.interceptors().contains(contextInterceptor())) {
         builder.interceptors().add(0, contextInterceptor());
         builder.interceptors().add(1, connectionErrorInterceptor());
+      }
+      if (Jeaves.isEnabled() && !builder.interceptors().contains(jeavesInterceptor())) {
+        builder.interceptors().add(jeavesInterceptor());
       }
       if (!builder.networkInterceptors().contains(tracingInterceptor())) {
         builder.addNetworkInterceptor(tracingInterceptor());

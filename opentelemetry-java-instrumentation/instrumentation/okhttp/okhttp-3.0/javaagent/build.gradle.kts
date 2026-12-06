@@ -16,6 +16,7 @@ muzzle {
 
 dependencies {
   bootstrap(project(":instrumentation:executors:bootstrap"))
+  bootstrap(project(":instrumentation:jeaves:bootstrap"))
 
   implementation(project(":instrumentation:okhttp:okhttp-3.0:library"))
 

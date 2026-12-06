@@ -12,15 +12,27 @@ import io.opentelemetry.instrumentation.servlet.common.internal.ServletAccessor;
 import io.opentelemetry.instrumentation.servlet.common.internal.ServletRequestContext;
 import io.opentelemetry.instrumentation.servlet.common.internal.ServletResponseContext;
 import io.opentelemetry.javaagent.bootstrap.servlet.ServletAsyncContext;
+import io.opentelemetry.javaagent.instrumentation.servlet.common.jeaves.JeavesServletSupport;
 import javax.annotation.Nullable;
 
 public class ServletHelper<REQUEST, RESPONSE> extends BaseServletHelper<REQUEST, RESPONSE> {
   public static final String CONTEXT_ATTRIBUTE = ServletHelper.class.getName() + ".Context";
 
+  private final JeavesServletSupport<REQUEST, RESPONSE> jeaves;
+
   public ServletHelper(
       Instrumenter<ServletRequestContext<REQUEST>, ServletResponseContext<RESPONSE>> instrumenter,
       ServletAccessor<REQUEST, RESPONSE> accessor) {
     super(instrumenter, accessor);
+    this.jeaves = new JeavesServletSupport<>(accessor);
+  }
+
+  /**
+   * Starts recording the request with Jeaves when it is enabled and the request is sampled. Returns
+   * the context to make current for the request.
+   */
+  public Context jeavesStart(Context context, REQUEST request, RESPONSE response) {
+    return jeaves.start(context, request, response);
   }
 
   public void end(
@@ -34,6 +46,10 @@ public class ServletHelper<REQUEST, RESPONSE> extends BaseServletHelper<REQUEST,
 
     if (scope != null) {
       scope.close();
+    }
+
+    if (topLevel) {
+      jeaves.end(request, response, throwable);
     }
 
     if (context == null && topLevel) {
@@ -95,6 +111,8 @@ public class ServletHelper<REQUEST, RESPONSE> extends BaseServletHelper<REQUEST,
   }
 
   public void attachAsyncListener(REQUEST request, Context context) {
+    jeaves.startAsync(request);
+
     if (isAsyncListenerAttached(context)) {
       return;
     }

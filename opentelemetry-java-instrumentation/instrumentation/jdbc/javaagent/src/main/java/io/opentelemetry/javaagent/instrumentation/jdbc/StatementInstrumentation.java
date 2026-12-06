@@ -19,12 +19,14 @@ import io.opentelemetry.javaagent.bootstrap.CallDepth;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import javax.annotation.Nullable;
-import net.bytebuddy.asm.Advice;
-import net.bytebuddy.asm.Advice.AssignReturned;
 import net.bytebuddy.asm.Advice.AssignReturned.ToArguments.ToArgument;
+import net.bytebuddy.asm.Advice.AssignReturned;
+import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import net.bytebuddy.matcher.ElementMatcher;
 
 class StatementInstrumentation implements TypeInstrumentation {
@@ -58,6 +60,9 @@ class StatementInstrumentation implements TypeInstrumentation {
     transformer.applyAdviceToMethod(
         named("close").and(isPublic()).and(takesNoArguments()),
         getClass().getName() + "$CloseAdvice");
+    transformer.applyAdviceToMethod(
+        named("getResultSet").and(isPublic()).and(takesNoArguments()),
+        getClass().getName() + "$JeavesGetResultSetAdvice");
   }
 
   @SuppressWarnings("unused")
@@ -83,10 +88,14 @@ class StatementInstrumentation implements TypeInstrumentation {
 
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
     public static void stopSpan(
-        @Advice.Thrown @Nullable Throwable throwable, @Advice.Enter Object[] enterResult) {
+        @Advice.This Object object,
+        @Advice.Return(typing = Assigner.Typing.DYNAMIC) @Nullable Object result,
+        @Advice.Thrown @Nullable Throwable throwable,
+        @Advice.Enter Object[] enterResult) {
       JdbcAdviceScope adviceScope = (JdbcAdviceScope) enterResult[0];
       if (adviceScope != null) {
-        adviceScope.end(throwable);
+        adviceScope.end(
+            throwable, object instanceof Statement ? (Statement) object : null, result);
       }
     }
   }
@@ -122,6 +131,7 @@ class StatementInstrumentation implements TypeInstrumentation {
       if (object instanceof Statement) {
         Statement statement = (Statement) object;
         JdbcData.clearBatch(statement);
+        JeavesJdbc.clearBatch(statement);
       }
     }
   }
@@ -146,16 +156,19 @@ class StatementInstrumentation implements TypeInstrumentation {
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
     public static void stopSpan(
         @Advice.This Object object,
+        @Advice.Return(typing = Assigner.Typing.DYNAMIC) @Nullable Object result,
         @Advice.Thrown @Nullable Throwable throwable,
         @Advice.Enter @Nullable JdbcAdviceScope adviceScope) {
       try {
         if (adviceScope != null) {
-          adviceScope.end(throwable);
+          adviceScope.end(
+              throwable, object instanceof Statement ? (Statement) object : null, result);
         }
       } finally {
         // Batch execution empties the statement's batch even when it fails.
         if (object instanceof Statement) {
           JdbcData.clearBatch((Statement) object);
+          JeavesJdbc.clearBatch((Statement) object);
         }
       }
     }
@@ -169,6 +182,18 @@ class StatementInstrumentation implements TypeInstrumentation {
       if (object instanceof Statement) {
         Statement statement = (Statement) object;
         JdbcData.close(statement);
+      }
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class JeavesGetResultSetAdvice {
+
+    @Advice.OnMethodExit(suppress = Throwable.class, inline = false)
+    public static void onExit(
+        @Advice.This Object object, @Advice.Return @Nullable ResultSet resultSet) {
+      if (object instanceof Statement) {
+        JeavesJdbc.onGetResultSet((Statement) object, resultSet);
       }
     }
   }

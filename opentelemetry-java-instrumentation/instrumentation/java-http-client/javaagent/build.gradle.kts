@@ -14,5 +14,6 @@ otelJava {
 
 dependencies {
   implementation(project(":instrumentation:java-http-client:library"))
+  bootstrap(project(":instrumentation:jeaves:bootstrap"))
   testImplementation(project(":instrumentation:java-http-client:testing"))
 }

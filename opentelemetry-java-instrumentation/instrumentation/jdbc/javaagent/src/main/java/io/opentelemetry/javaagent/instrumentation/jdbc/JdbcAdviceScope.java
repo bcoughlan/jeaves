@@ -13,6 +13,8 @@ import io.opentelemetry.context.Scope;
 import io.opentelemetry.instrumentation.jdbc.internal.DbRequest;
 import io.opentelemetry.instrumentation.jdbc.internal.JdbcData;
 import io.opentelemetry.javaagent.bootstrap.CallDepth;
+import io.opentelemetry.javaagent.bootstrap.jeaves.DbStep;
+import io.opentelemetry.javaagent.bootstrap.jeaves.Jeaves;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Map;
@@ -24,35 +26,46 @@ public class JdbcAdviceScope {
   @Nullable private final DbRequest request;
   @Nullable private final Context context;
   @Nullable private final Scope scope;
+  @Nullable private final DbStep jeavesStep;
 
   private JdbcAdviceScope(
       CallDepth callDepth,
       @Nullable DbRequest request,
       @Nullable Context context,
-      @Nullable Scope scope) {
+      @Nullable Scope scope,
+      @Nullable DbStep jeavesStep) {
     this.callDepth = callDepth;
     this.request = request;
     this.context = context;
     this.scope = scope;
+    this.jeavesStep = jeavesStep;
   }
 
   public static JdbcAdviceScope startBatch(CallDepth callDepth, Statement statement) {
-    return start(callDepth, () -> createBatchRequest(statement));
+    return start(
+        callDepth, () -> createBatchRequest(statement), () -> JeavesJdbc.startBatch(statement));
   }
 
   public static JdbcAdviceScope startStatement(
       CallDepth callDepth, String sql, Statement statement) {
-    return start(callDepth, () -> DbRequest.create(statement, sql));
+    return start(
+        callDepth,
+        () -> DbRequest.create(statement, sql),
+        () -> JeavesJdbc.startStatement(statement, sql));
   }
 
   public static JdbcAdviceScope startPreparedStatement(
       CallDepth callDepth, PreparedStatement preparedStatement) {
     return start(
         callDepth,
-        () -> DbRequest.create(preparedStatement, JdbcData.getParameters(preparedStatement)));
+        () -> DbRequest.create(preparedStatement, JdbcData.getParameters(preparedStatement)),
+        () -> JeavesJdbc.startPreparedStatement(preparedStatement));
   }
 
-  private static JdbcAdviceScope start(CallDepth callDepth, Supplier<DbRequest> requestSupplier) {
+  private static JdbcAdviceScope start(
+      CallDepth callDepth,
+      Supplier<DbRequest> requestSupplier,
+      Supplier<DbStep> jeavesStepSupplier) {
     // Connection#getMetaData() may execute a Statement or PreparedStatement to retrieve DB info
     // this happens before the DB CLIENT span is started (and put in the current context), so this
     // instrumentation runs again and the shouldStartSpan() check always returns true - and so on
@@ -61,17 +74,18 @@ public class JdbcAdviceScope {
     // is called - the first recursive Statement call is just skipped and we do not create a span
     // for it
     if (callDepth.getAndIncrement() > 0) {
-      return new JdbcAdviceScope(callDepth, null, null, null);
+      return new JdbcAdviceScope(callDepth, null, null, null, null);
     }
 
+    DbStep jeavesStep = Jeaves.isEnabled() ? jeavesStepSupplier.get() : null;
     Context parentContext = Context.current();
     DbRequest request = requestSupplier.get();
     if (request == null || !statementInstrumenter().shouldStart(parentContext, request)) {
-      return new JdbcAdviceScope(callDepth, null, null, null);
+      return new JdbcAdviceScope(callDepth, null, null, null, jeavesStep);
     }
 
     Context context = statementInstrumenter().start(parentContext, request);
-    return new JdbcAdviceScope(callDepth, request, context, context.makeCurrent());
+    return new JdbcAdviceScope(callDepth, request, context, context.makeCurrent(), jeavesStep);
   }
 
   @Nullable
@@ -96,8 +110,16 @@ public class JdbcAdviceScope {
   }
 
   public void end(@Nullable Throwable throwable) {
+    end(throwable, null, null);
+  }
+
+  public void end(
+      @Nullable Throwable throwable, @Nullable Statement statement, @Nullable Object result) {
     if (callDepth.decrementAndGet() > 0) {
       return;
+    }
+    if (jeavesStep != null) {
+      JeavesJdbc.end(jeavesStep, statement, result, throwable);
     }
     if (scope == null) {
       return;

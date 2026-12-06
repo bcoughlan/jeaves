@@ -13,6 +13,7 @@ import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
 import io.opentelemetry.javaagent.instrumentation.servlet.common.async.AsyncContextInstrumentation;
 import io.opentelemetry.javaagent.instrumentation.servlet.common.async.AsyncContextStartInstrumentation;
 import io.opentelemetry.javaagent.instrumentation.servlet.common.async.AsyncStartInstrumentation;
+import io.opentelemetry.javaagent.instrumentation.servlet.common.jeaves.JeavesServletBodyInstrumentation;
 import io.opentelemetry.javaagent.instrumentation.servlet.common.response.HttpServletResponseInstrumentation;
 import io.opentelemetry.javaagent.instrumentation.servlet.common.service.ServletAndFilterInstrumentation;
 import io.opentelemetry.javaagent.instrumentation.servlet.common.service.ServletOutputStreamInstrumentation;
@@ -44,6 +45,10 @@ public class JakartaServletInstrumentationModule extends InstrumentationModule {
             adviceClassName(".Servlet5OutputStreamWriteBytesAndOffsetAdvice"),
             adviceClassName(".Servlet5OutputStreamWriteBytesAdvice"),
             adviceClassName(".Servlet5OutputStreamWriteIntAdvice")),
+        JeavesServletBodyInstrumentation.request(BASE_PACKAGE),
+        JeavesServletBodyInstrumentation.response(BASE_PACKAGE),
+        JeavesServletBodyInstrumentation.inputStream(BASE_PACKAGE),
+        JeavesServletBodyInstrumentation.outputStream(BASE_PACKAGE),
         new HttpServletResponseInstrumentation(
             BASE_PACKAGE, adviceClassName(".response.ResponseSendAdvice")));
   }

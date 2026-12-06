@@ -42,6 +42,12 @@ public class OkHttp3Singletons {
   private static final Interceptor tracingInterceptor =
       new TracingInterceptor(instrumenter, GlobalOpenTelemetry.getPropagators());
 
+  private static final Interceptor jeavesInterceptor = new JeavesInterceptor();
+
+  public static Interceptor jeavesInterceptor() {
+    return jeavesInterceptor;
+  }
+
   public static Interceptor contextInterceptor() {
     return contextInterceptor;
   }

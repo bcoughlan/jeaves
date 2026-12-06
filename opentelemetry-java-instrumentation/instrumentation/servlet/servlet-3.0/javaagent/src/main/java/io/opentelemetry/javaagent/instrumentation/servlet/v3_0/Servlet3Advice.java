@@ -22,9 +22,9 @@ import javax.servlet.ServletRequest;
 import javax.servlet.ServletResponse;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import net.bytebuddy.asm.Advice;
-import net.bytebuddy.asm.Advice.AssignReturned;
 import net.bytebuddy.asm.Advice.AssignReturned.ToArguments.ToArgument;
+import net.bytebuddy.asm.Advice.AssignReturned;
+import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.bytecode.assign.Assigner;
 
 @SuppressWarnings("unused")
@@ -74,6 +74,7 @@ public class Servlet3Advice {
       MappingResolver mappingResolver = Servlet3Singletons.getMappingResolver(servletOrFilter);
       boolean servlet = servletOrFilter instanceof Servlet;
       contextToUpdate = helper().updateContext(contextToUpdate, request, mappingResolver, servlet);
+      contextToUpdate = helper().jeavesStart(contextToUpdate, request, response);
       scope = contextToUpdate.makeCurrent();
 
       if (context != null) {

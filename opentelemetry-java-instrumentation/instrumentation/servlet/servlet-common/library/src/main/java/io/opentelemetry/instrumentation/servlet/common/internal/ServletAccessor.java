@@ -88,6 +88,18 @@ public interface ServletAccessor<REQUEST, RESPONSE> {
     return emptyList();
   }
 
+  /** Returns the character encoding of the request body, used by Jeaves. */
+  @Nullable
+  default String getRequestCharacterEncoding(REQUEST request) {
+    return null;
+  }
+
+  /** Returns the content type set on the response, used by Jeaves to render the response. */
+  @Nullable
+  default String getResponseContentType(RESPONSE response) {
+    return null;
+  }
+
   boolean isResponseCommitted(RESPONSE response);
 
   boolean isServletException(Throwable throwable);

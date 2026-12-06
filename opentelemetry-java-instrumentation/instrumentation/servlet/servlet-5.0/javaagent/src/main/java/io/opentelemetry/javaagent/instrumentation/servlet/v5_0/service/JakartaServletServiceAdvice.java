@@ -24,9 +24,9 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import javax.annotation.Nullable;
-import net.bytebuddy.asm.Advice;
-import net.bytebuddy.asm.Advice.AssignReturned;
 import net.bytebuddy.asm.Advice.AssignReturned.ToArguments.ToArgument;
+import net.bytebuddy.asm.Advice.AssignReturned;
+import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.bytecode.assign.Assigner;
 
 @SuppressWarnings("unused")
@@ -76,6 +76,7 @@ public class JakartaServletServiceAdvice {
       MappingResolver mappingResolver = Servlet5Singletons.getMappingResolver(servletOrFilter);
       boolean servlet = servletOrFilter instanceof Servlet;
       contextToUpdate = helper().updateContext(contextToUpdate, request, mappingResolver, servlet);
+      contextToUpdate = helper().jeavesStart(contextToUpdate, request, (HttpServletResponse) response);
       scope = contextToUpdate.makeCurrent();
 
       if (context != null) {

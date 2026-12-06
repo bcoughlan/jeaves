@@ -54,6 +54,16 @@ public final class Servlet3Accessor extends JavaxServletAccessor<HttpServletResp
   }
 
   @Override
+  public String getRequestCharacterEncoding(HttpServletRequest request) {
+    return request.getCharacterEncoding();
+  }
+
+  @Override
+  public String getResponseContentType(HttpServletResponse response) {
+    return response.getContentType();
+  }
+
+  @Override
   public int getResponseStatus(HttpServletResponse response) {
     return response.getStatus();
   }

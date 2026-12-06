@@ -19,6 +19,7 @@ import static net.bytebuddy.matcher.ElementMatchers.takesNoArguments;
 
 import io.opentelemetry.instrumentation.jdbc.internal.JdbcData;
 import io.opentelemetry.javaagent.bootstrap.CallDepth;
+import io.opentelemetry.javaagent.bootstrap.jeaves.Jeaves;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
 import java.sql.PreparedStatement;
@@ -27,6 +28,7 @@ import java.util.Calendar;
 import javax.annotation.Nullable;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import net.bytebuddy.matcher.ElementMatcher;
 
 class PreparedStatementInstrumentation implements TypeInstrumentation {
@@ -94,6 +96,16 @@ class PreparedStatementInstrumentation implements TypeInstrumentation {
     transformer.applyAdviceToMethod(
         named("clearParameters").and(takesNoArguments()).and(isPublic()),
         getClass().getName() + "$ClearParametersAdvice");
+    // parameters only captured for Jeaves recordings
+    transformer.applyAdviceToMethod(
+        named("setNull").and(takesArgument(0, int.class)).and(isPublic()),
+        getClass().getName() + "$JeavesSetNullAdvice");
+    transformer.applyAdviceToMethod(
+        namedOneOf("setBytes", "setArray")
+            .and(takesArguments(2))
+            .and(takesArgument(0, int.class))
+            .and(isPublic()),
+        getClass().getName() + "$JeavesSetBytesAdvice");
   }
 
   @SuppressWarnings("unused")
@@ -120,10 +132,13 @@ class PreparedStatementInstrumentation implements TypeInstrumentation {
 
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
     public static void stopSpan(
+        @Advice.This Object object,
+        @Advice.Return(typing = Assigner.Typing.DYNAMIC) @Nullable Object result,
         @Advice.Thrown @Nullable Throwable throwable,
         @Advice.Enter @Nullable JdbcAdviceScope adviceScope) {
       if (adviceScope != null) {
-        adviceScope.end(throwable);
+        adviceScope.end(
+            throwable, object instanceof Statement ? (Statement) object : null, result);
       }
     }
   }
@@ -142,6 +157,7 @@ class PreparedStatementInstrumentation implements TypeInstrumentation {
       }
 
       JdbcData.addPreparedStatementBatch(statement);
+      JeavesJdbc.addBatch(statement);
     }
   }
 
@@ -152,7 +168,7 @@ class PreparedStatementInstrumentation implements TypeInstrumentation {
         @Advice.This Object object,
         @Advice.Argument(0) int index,
         @Advice.Argument(1) Object value) {
-      if (!CAPTURE_QUERY_PARAMETERS) {
+      if (!CAPTURE_QUERY_PARAMETERS && !Jeaves.isEnabled()) {
         return;
       }
       if (!(object instanceof PreparedStatement)) {
@@ -160,6 +176,11 @@ class PreparedStatementInstrumentation implements TypeInstrumentation {
       }
       PreparedStatement statement = (PreparedStatement) object;
       if (JdbcSingletons.isWrapper(statement, PreparedStatement.class)) {
+        return;
+      }
+
+      JeavesJdbc.setParameter(statement, index, value);
+      if (!CAPTURE_QUERY_PARAMETERS) {
         return;
       }
 
@@ -177,7 +198,41 @@ class PreparedStatementInstrumentation implements TypeInstrumentation {
       if (object instanceof PreparedStatement) {
         PreparedStatement statement = (PreparedStatement) object;
         JdbcData.clearParameters(statement);
+        JeavesJdbc.clearParameters(statement);
       }
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class JeavesSetNullAdvice {
+    @Advice.OnMethodExit(suppress = Throwable.class, inline = false)
+    public static void onExit(@Advice.This Object object, @Advice.Argument(0) int index) {
+      if (!Jeaves.isEnabled() || !(object instanceof PreparedStatement)) {
+        return;
+      }
+      PreparedStatement statement = (PreparedStatement) object;
+      if (JdbcSingletons.isWrapper(statement, PreparedStatement.class)) {
+        return;
+      }
+      JeavesJdbc.setParameter(statement, index, null);
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class JeavesSetBytesAdvice {
+    @Advice.OnMethodExit(suppress = Throwable.class, inline = false)
+    public static void onExit(
+        @Advice.This Object object,
+        @Advice.Argument(0) int index,
+        @Advice.Argument(1) @Nullable Object value) {
+      if (!Jeaves.isEnabled() || !(object instanceof PreparedStatement)) {
+        return;
+      }
+      PreparedStatement statement = (PreparedStatement) object;
+      if (JdbcSingletons.isWrapper(statement, PreparedStatement.class)) {
+        return;
+      }
+      JeavesJdbc.setParameter(statement, index, value);
     }
   }
 }
