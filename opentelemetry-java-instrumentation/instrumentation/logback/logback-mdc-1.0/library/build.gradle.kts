@@ -1,0 +1,66 @@
+import io.opentelemetry.instrumentation.gradle.executions
+
+plugins {
+  id("otel.library-instrumentation")
+  id("otel.osgi-conventions")
+}
+
+testing.suites {
+  register<JvmTestSuite>("addBaggageTest")
+  register<JvmTestSuite>("loggingKeysTest")
+
+  withType(JvmTestSuite::class) {
+    dependencies {
+      implementation("ch.qos.logback:logback-classic") {
+        version {
+          strictly(baseVersion("1.0.0").orLatest())
+        }
+      }
+      if (!otelProps.testLatestDeps) {
+        implementation("org.slf4j:slf4j-api") {
+          version {
+            strictly("1.6.4")
+          }
+        }
+      }
+
+      implementation(project(":instrumentation:logback:logback-mdc-1.0:testing"))
+      implementation(project(":instrumentation:logback:logback-mdc-1.0:library"))
+    }
+  }
+
+  executions("addBaggageTest") {
+    configureEach {
+      jvmArgs("-Dotel.instrumentation.logback-mdc.add-baggage=true")
+    }
+  }
+
+  executions("loggingKeysTest") {
+    configureEach {
+      jvmArgs("-Dotel.instrumentation.common.logging.trace-id-key=trace_id_test")
+      jvmArgs("-Dotel.instrumentation.common.logging.span-id-key=span_id_test")
+      jvmArgs("-Dotel.instrumentation.common.logging.trace-flags-key=trace_flags_test")
+    }
+  }
+}
+
+dependencies {
+
+  // pin the version strictly to avoid overriding by dependencyManagement versions
+  compileOnly("ch.qos.logback:logback-classic") {
+    version {
+      strictly("1.0.0")
+    }
+  }
+  compileOnly("org.slf4j:slf4j-api") {
+    version {
+      strictly("1.6.4")
+    }
+  }
+}
+
+tasks {
+  named("check") {
+    dependsOn(testing.suites)
+  }
+}

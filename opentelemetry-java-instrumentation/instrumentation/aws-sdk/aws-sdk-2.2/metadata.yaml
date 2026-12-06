@@ -1,0 +1,57 @@
+display_name: AWS SDK
+description: >
+  This instrumentation covers the AWS SDK 2.2+ client library, enabling messaging and client spans
+  and metrics for calls to AWS services including DynamoDB, EC2, Kinesis, Lambda, RDS, S3, SNS/SQS
+  and Bedrock.
+semantic_conventions:
+  - HTTP_CLIENT_SPANS
+  - DATABASE_CLIENT_SPANS
+  - DATABASE_CLIENT_METRICS
+  - MESSAGING_SPANS
+  - MESSAGING_METRICS
+  - GENAI_CLIENT_SPANS
+  - GENAI_CLIENT_METRICS
+library_link: https://aws.amazon.com/sdk-for-java/
+configurations:
+  - name: otel.instrumentation.common.messaging.experimental.receive-telemetry.enabled
+    declarative_name: java.common.messaging.receive_telemetry/development.enabled
+    description: >
+      Enables experimental receive telemetry, which will cause consumers to start a new trace, with
+      only a span link connecting it to the producer trace.
+    type: boolean
+    default: false
+  - ref: messaging.headers.included
+  - ref: messaging.headers.excluded
+  - name: otel.instrumentation.aws-sdk.experimental-span-attributes
+    declarative_name: java.aws_sdk.experimental_span_attributes/development
+    description: >
+      Enables experimental span attributes `aws.agent`, `aws.lambda.function.arn` and
+      `aws.lambda.function.name` for AWS SDK instrumentation.
+    type: boolean
+    default: false
+  - name: otel.instrumentation.aws-sdk.experimental-use-propagator-for-messaging
+    declarative_name: java.aws_sdk.use_propagator_for_messaging/development
+    description: Determines whether the configured TextMapPropagator should be used to inject into supported messaging attributes (for SQS).
+    type: boolean
+    default: false
+  - name: otel.instrumentation.aws-sdk.message-create-spans.enabled
+    declarative_name: java.aws_sdk.message_create_spans.enabled
+    description: >
+      Determines whether to create a producer span for each eligible message in an SQS batch send.
+      Overrides
+      `otel.instrumentation.common.messaging.message-create-spans.enabled` for this instrumentation;
+      when unset, that setting applies.
+    type: boolean
+  - ref: messaging.batch-send.message-creation-spans.enabled
+  - name: otel.instrumentation.genai.capture-message-content
+    declarative_name: java.common.gen_ai.capture_message_content
+    description: >
+      Determines whether Generative AI events include full content of user and assistant messages.
+      Note that full content can have data privacy and size concerns and care should be taken when enabling this
+    type: boolean
+    default: false
+  - name: otel.instrumentation.aws-sdk.experimental-record-individual-http-error
+    declarative_name: java.aws_sdk.record_individual_http_error/development
+    description: Determines whether errors returned by each individual HTTP request should be recorded as events for the SDK span.
+    type: boolean
+    default: false

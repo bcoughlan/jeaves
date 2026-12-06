@@ -1,0 +1,443 @@
+# Write an `InstrumentationModule` step by step
+
+The `InstrumentationModule` is the central piece of any OpenTelemetry javaagent instrumentation. There
+are many conventions that our javaagent uses, many pitfalls, and not so obvious patterns that one has to
+follow when implementing a module.
+
+Here we describe how a javaagent instrumentation can be implemented and document the main aspects
+that may affect your instrumentation. In addition to this file, we suggest reading the
+`InstrumentationModule` and `TypeInstrumentation` Javadocs, as they often provide more detailed
+explanations of how to use a particular method and why it works the way it does.
+
+## The centerpiece of each javaagent instrumentation: `InstrumentationModule`
+
+An `InstrumentationModule` describes a set of individual `TypeInstrumentation` that need to be
+applied together to correctly instrument a specific library. Type instrumentations grouped in a
+module share helper classes, [muzzle runtime checks](muzzle.md), and applicable class loader criteria,
+and can only be enabled or disabled as a set.
+
+The OpenTelemetry javaagent finds all modules by using Java's `ServiceLoader` API. To make your
+instrumentation visible, make sure that a proper `META-INF/services/` file is present in
+the javaagent jar. The easiest way to do it is using `@AutoService`:
+
+```java
+
+@AutoService(InstrumentationModule.class)
+public class MyLibraryInstrumentationModule extends InstrumentationModule {
+  // ...
+}
+```
+
+An `InstrumentationModule` needs to have at least one name. The user of the javaagent can
+[suppress a chosen instrumentation][suppress] by referring to it by one of
+its names. The instrumentation module names use `kebab-case`. The main instrumentation name, which
+is the first one, must be the same as the gradle module name, excluding the version suffix if present.
+
+```java
+public MyLibraryInstrumentationModule() {
+  super("my-library", "my-library-1.0");
+}
+```
+
+For detailed information on `InstrumentationModule` names, see the
+`InstrumentationModule#InstrumentationModule(String, String...)` Javadoc.
+
+### Change the order of applying instrumentation modules using the `order()` method
+
+To apply instrumentations in a specific order you can override the `order()`
+method to specify an order, like in the following snippet:
+
+```java
+@Override
+public int order() {
+  return 1;
+}
+```
+
+The higher the value returned by `order()` the later the instrumentation module is applied.
+Default value is `0`.
+
+### Tell the agent which classes are a part of the instrumentation by overriding the `isHelperClass()` method
+
+The OpenTelemetry javaagent picks up helper classes used in the instrumentation/advice classes and
+injects them into the application classpath. The agent can automatically find those classes that
+follow our package conventions, but it is also possible to explicitly tell which packages/classes
+are supposed to be treated as helper classes by implementing `isHelperClass(String)`:
+
+```java
+@Override
+public boolean isHelperClass(String className) {
+  return className.startsWith("org.my.library.opentelemetry");
+}
+```
+
+For more information on package conventions, see the [muzzle docs](muzzle.md#compile-time-reference-collection).
+
+### Inject additional resources using the `registerHelperResources(HelperResourceBuilder)` method
+
+Some libraries may expose SPI interfaces that you can easily implement to provide
+telemetry-gathering capabilities. The OpenTelemetry javaagent is able to inject `ServiceLoader`
+service provider files, but it needs to be told which ones:
+
+```java
+@Override
+public void registerHelperResources(HelperResourceBuilder helperResourceBuilder) {
+    helperResourceBuilder.register("META-INF/services/org.my.library.SpiClass");
+}
+```
+
+All classes referenced by service providers defined in the `helperResourceNames()` method are treated
+as helper classes: they're checked for invalid references and automatically injected into the
+application class loader.
+
+### Inject additional instrumentation helper classes manually with the `getAdditionalHelperClassNames()` method
+
+If you don't use the [muzzle gradle plugins](muzzle.md), or are in a scenario that requires
+providing the helper classes manually (for example, an unusual SPI implementation), you can
+override the `getAdditionalHelperClassNames()` method to provide a list of additional helper
+classes to be injected into the application class loader when the instrumentation is applied:
+
+```java
+public List<String> getAdditionalHelperClassNames() {
+  return Arrays.asList(
+      "org.my.library.instrumentation.SomeHelper",
+      "org.my.library.instrumentation.AnotherHelper");
+}
+```
+
+The order of the class names returned by this method matters: if you have several helper classes
+extending one another, you'll want to return the base class first. For example, if you have a
+`B extends A` class, the list should contain `A` first and `B` second. The helper classes are
+injected into the application class loader after those provided by the muzzle codegen plugin.
+
+### Restrict the criteria for applying the instrumentation by extending the `classLoaderMatcher()` method
+
+Different versions of the same library often need completely different instrumentations:
+for example, servlet 3 introduces several new async classes that need to be instrumented to produce
+correct telemetry data. An `InstrumentationModule` can define additional criteria for checking
+whether an instrumentation should be applied:
+
+```java
+@Override
+public ElementMatcher.Junction<ClassLoader> classLoaderMatcher() {
+  return hasClassesNamed("org.my.library.Version2Class");
+}
+```
+
+The above example skips instrumenting the application code if it does not contain the class
+introduced in the version covered by your instrumentation.
+
+### Define instrumented types with the `typeInstrumentations()` method
+
+As last step, an `InstrumentationModule` implementation must provide at least one
+`TypeInstrumentation` implementation. A module with no type instrumentations does nothing.
+
+```java
+@Override
+public List<TypeInstrumentation> typeInstrumentations() {
+  return Collections.singletonList(new MyTypeInstrumentation());
+}
+```
+
+## Describe the changes applied to a type using `TypeInstrumentation` class
+
+A `TypeInstrumentation` describe the changes that need to be made to a single type. Depending
+on the instrumented library, they might only make sense in conjunction with other type
+instrumentations, grouped together in a module.
+
+```java
+class MyTypeInstrumentation implements TypeInstrumentation {
+  // ...
+}
+```
+
+### Define which Java types should qualify for instrumentation by overriding the `typeMatcher()` method
+
+A type instrumentation needs to declare what class (or classes) are going to be instrumented:
+
+```java
+@Override
+public ElementMatcher<TypeDescription> typeMatcher() {
+  return named("org.my.library.SomeClass");
+}
+```
+
+### Make the agent faster by implementing `classLoaderOptimization()` method
+
+When you need to instrument all classes that implement a particular interface, or all classes that
+are annotated with a particular annotation, implement the `classLoaderOptimization()` method.
+Matching classes by their name is quite fast, but inspecting the actual bytecode (for example,
+implements, has annotation, has method, etc.) is a rather expensive operation.
+
+The matcher returned by the `classLoaderOptimization()` method makes the `TypeInstrumentation`
+significantly faster when instrumenting applications that do not contain the library:
+
+```java
+@Override
+public ElementMatcher<ClassLoader> classLoaderOptimization() {
+  return hasClassesNamed("org.my.library.SomeInterface");
+}
+
+@Override
+public ElementMatcher<? super TypeDescription> typeMatcher() {
+  return implementsInterface(named("org.my.library.SomeInterface"));
+}
+```
+
+### Define the actual code transformations with the `transform(TypeTransformer)` method
+
+This method describes what transformations should be applied to the
+matched type. The interface `TypeTransformer`, implemented internally by the agent,
+defines a set of available transformations that you can apply:
+
+- `applyAdviceToMethod(ElementMatcher<? super MethodDescription>, String)` lets you apply
+  an advice class (the second parameter) to all matching methods (the first parameter). We
+  suggest to make the method matchers as strict as possible: the type instrumentation should
+  only instrument the code that it targets.
+- `applyTransformer(AgentBuilder.Transformer)` lets you to inject an arbitrary ByteBuddy
+  transformer. This is an advanced, low-level option that is not subjected to muzzle safety
+  checks and helper class detection. Use it responsibly.
+
+Consider the following example:
+
+```java
+@Override
+public void transform(TypeTransformer transformer) {
+  transformer.applyAdviceToMethod(
+    isPublic()
+        .and(named("someMethod"))
+        .and(takesArguments(2))
+        .and(takesArgument(0, String.class))
+        .and(takesArgument(1, named("org.my.library.MyLibraryClass"))),
+    getClass().getName() + "$MethodAdvice");
+}
+```
+
+For matching built-in Java types you can use the `takesArgument(0, String.class)` form. Classes
+originating from the instrumented library need to be matched using the `named()` matcher.
+
+Implementations of `TypeInstrumentation` often embed advice classes as static nested
+classes. These classes are referred to by name when applying advice classes to methods in
+the `transform()` method.
+
+> The example builds the binary name of advice nested directly in the runtime instrumentation
+> class. Using the advice class literal instead would load the advice in the agent's class
+> loader, which may not see the application types the advice references.
+
+## Use advice classes to write instrumentation code
+
+In production javaagent modules, explicitly set `inline = false` on every
+`@Advice.OnMethodEnter` and `@Advice.OnMethodExit` method. The only exceptions are
+`instrumentation/internal/internal-class-loader` and
+`instrumentation/internal/internal-lambda`.
+
+Byte Buddy's `inline` attribute defaults to `true`, which copies advice code into the instrumented
+method.
+
+These exceptions use inlined advice. Static interface calls from it cannot be copied into pre-Java-8
+class files, so call them through a Java-8-compiled helper.
+
+By default, the agent loads advice into a special `InstrumentationModuleClassLoader`,
+which can see classes from both the instrumented application classloader and the agent classloader.
+Helper placement is a separate choice: helpers can be loaded in that isolated classloader or
+injected into the instrumented classloader. Instrumented classes call advice in the isolated
+classloader via invokedynamic bytecode instructions.
+
+When advice is loaded in isolation, this has several advantages:
+
+- allows instrumentation to have breakpoints set in them and be debugged using standard debugging techniques.
+- provides clean isolation of instrumentation advice from the application and other instrumentations
+- allows advice classes to contain static fields and methods which can be accessed from the advice entry points
+- advice classes have access to agent code so communicating between advice and agent does not need an api in boot loader
+- advice classes code does not require to be compatible with instrumented class, for example we can call a static interface method in advice when instrumented class is compiled for Java 7 or older.
+
+Advice classes and their static entry points must remain public for invokedynamic method-handle dispatch.
+Ordinary helper methods may be private when their callers and classloader boundaries permit it;
+advice loaded separately may also use lambdas.
+
+### Shared classes and common classloader
+
+For each application classloader, all the advices are loaded into a shared classloader per application classloader.
+
+- one common classloader for internal instrumentation modules
+- one common classloader per extension
+
+This allows to share classes between internal instrumentation modules, however each extension is isolated from others and from the internal instrumentation modules.
+This means that extensions should not depend on internal instrumentation modules or rely on classes to be shared between them.
+
+### Classes injected in application classloader
+
+Injecting classes in the application classloader is possible by implementing the
+`InstrumentationModule#injectedClassNames` method. All the class names listed by the
+returned value will be loaded in the application classloader instead of the agent or instrumentation
+module classloader.
+
+This allows for example to access package-private methods that would not be accessible otherwise.
+
+### Passing state between advice methods
+
+To pass state from enter advice to exit advice, return it from the enter method and receive it with
+`@Advice.Enter`:
+
+```java
+@Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+public static Object onEnter(@Advice.Argument(1) Object request) {
+  return "enterValue";
+}
+
+@Advice.OnMethodExit(suppress = Throwable.class, onThrowable = Throwable.class, inline = false)
+public static void onExit(@Advice.Argument(1) Object request,
+                          @Advice.Enter Object enterValue) {
+  // do something with enterValue
+}
+```
+
+Include `suppress = Throwable.class` in advice annotations. Exceptions thrown by advice methods are
+caught and handled by the javaagent's exception handler, which logs unexpected exceptions.
+
+### Modifying method arguments
+
+Use `@Advice.Argument` to read method arguments. To modify them, return the replacement value from
+advice and use `@Advice.AssignReturned.ToArguments`:
+
+```java
+@Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+@Advice.AssignReturned.ToArguments(@ToArgument(1))
+public static Object onEnter(@Advice.Argument(1) Object request) {
+  return "hello";
+}
+```
+
+It is possible to modify multiple arguments at once by using an array, see usages of
+`@Advice.AssignReturned.ToArguments` for detailed examples.
+
+### Modifying method return value
+
+Use `@Advice.Return` to read the original return value. To modify it, return the replacement value
+from exit advice and use `@Advice.AssignReturned.ToReturned`:
+
+```java
+@Advice.OnMethodExit(suppress = Throwable.class, inline = false)
+@Advice.AssignReturned.ToReturned
+public static Object onExit(@Advice.Return Object returnValue) {
+  return "hello";
+}
+```
+
+### Writing to internal class fields
+
+Use `@Advice.FieldValue` to read an internal field. To modify it, return the replacement value from
+advice and use `@Advice.AssignReturned.ToFields`:
+
+```java
+@Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+@Advice.AssignReturned.ToFields(@ToField("fieldName"))
+public static Object onEnter(@Advice.FieldValue("fieldName") Object originalFieldValue) {
+  return "newFieldValue";
+}
+```
+
+It is possible to modify multiple fields at once by using an array, see usages of
+`@Advice.AssignReturned.ToFields` for detailed examples.
+
+Only `internal-class-loader` and `internal-lambda` may use inlined advice with `readOnly = false` on
+`@Advice.Argument`, `@Advice.Return`, or `@Advice.FieldValue`.
+
+[suppress]: https://opentelemetry.io/docs/zero-code/java/agent/disable/#suppressing-specific-agent-instrumentation
+
+## Using virtual fields to associate instrumentation classes to instrumented classes
+
+Sometimes javaagent instrumentation needs to associate instrumentation-owned state with an instance
+of an instrumented library class, but the library does not provide a field for that state. The
+javaagent provides `VirtualField` for this purpose.
+
+Prefer `VirtualField` over an external weak-key cache, `WeakHashMap`, or identity-keyed side table
+when:
+
+- the key is a third-party object instance such as a request, message, task, callback, or connection;
+- the value is instrumentation state associated with that exact instance;
+- the state should live no longer than the carrier object; and
+- fallback storage is safe for the value, as described below.
+
+Weak references and caches still have other uses. For example, a cache of metadata derived from a
+`Class` or `ClassLoader` is memoization rather than state attached to an individual library object,
+and a weak interning pool can canonicalize equal value objects without retaining them.
+
+On production paths that can run repeatedly, resolve the virtual field once and reuse the handle.
+Runtime lookup uses reflection. A `static final` field, including one on a non-inlined advice
+class, can retain the handle:
+
+```java
+private static final VirtualField<Runnable, Context> RUNNABLE_CONTEXT =
+    VirtualField.find(Runnable.class, Context.class);
+```
+
+An existing holder that retains the handle, such as a static `MessagingTelemetryCarrier`, does
+not need a second cache.
+
+Inlined advice is not exempt; do not rely on the deprecated inline rewrite of
+`VirtualField.find(...)`. Inlined advice runs in the instrumented class, so the helper that
+provides the cached handle and the member the advice references must be accessible from that class.
+
+In normal javaagent instrumentation, use class literals for the carrier and attached value types
+and a string literal for the optional field name so Muzzle can discover and register the mapping.
+Those three components identify the virtual field across instrumentations. Use a dedicated holder
+class when common value types such as `Object`, `Boolean`, `String`, or `Map` could give unrelated
+state the same field identity.
+
+A rare lookup that resolves carrier types at runtime must run outside advice in an `@NoMuzzle`
+method. The instrumentation module must implement `ExperimentalInstrumentationModule` and
+override `registerVirtualFields(...)` to register every possible mapping.
+
+When a shared bootstrap or common helper cannot name the library carrier type, keep the
+`VirtualField` lookup with the instrumentation-specific caller. Pass the typed handle, or a small
+typed accessor around it, into the shared logic:
+
+```java
+public static <T> void attachContext(
+    VirtualField<T, Context> field, T carrier, Context context) {
+  field.set(carrier, context);
+}
+```
+
+Do not generalize this pattern with `VirtualField.find(Object.class, ...)`. The caller should select
+the narrow class or interface that identifies the library objects that can carry the state.
+
+The javaagent normally injects field-backed storage into eligible carrier implementations. It falls
+back to a weak-key, strong-value map when field injection is disabled or unavailable. A value that
+strongly references its carrier, directly or indirectly, keeps the weak key alive, so garbage
+collection cannot remove the entry. Store such a value only if every supported terminal path clears
+it with `field.set(carrier, null)` or breaks the reference path.
+
+Trace concrete paths from the value to its carrier, including mutable holders that other
+instrumentation writes to later. For example, with span suppression set to `none`, a stored
+`Context` can reach its Undertow exchange through a response saved in servlet async state. If
+cleanup cannot be guaranteed, store detached data, use a weak back-reference if the state remains
+valid after the reference is cleared, or keep the state in storage owned by the carrier.
+
+`VirtualField` follows object identity. Clear state with `field.set(carrier, null)` once it has been
+consumed or when an operation fails. Garbage collection is not enough for pooled or reused carriers:
+clear or replace their state at the lifecycle boundary so a later logical operation cannot observe
+stale state.
+
+Individual lookups and updates are safe, but a `get()` followed by `set()` is not an atomic
+read-modify-write operation. Attached state that can be updated concurrently must provide the
+required synchronization or atomic operations.
+
+Use of `VirtualField` requires the `muzzle-generation` Gradle plugin. Without it, the mapping is not
+registered and the javaagent cannot install the virtual field implementation.
+
+## Avoid using @Advice.Origin Method
+
+You shouldn't use ByteBuddy's @Advice.Origin Method method, as it
+inserts a call to `Class.getMethod(...)` in a transformed method.
+
+Instead, get the declaring class and method name, as loading
+constants from a constant pool is a much simpler operation.
+
+For example:
+
+```
+@Advice.Origin("#t") Class<?> declaringClass,
+@Advice.Origin("#m") String methodName
+```

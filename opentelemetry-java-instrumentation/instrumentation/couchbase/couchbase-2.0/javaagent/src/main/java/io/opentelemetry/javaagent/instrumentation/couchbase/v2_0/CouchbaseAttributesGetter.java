@@ -1,0 +1,64 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.couchbase.v2_0;
+
+import io.opentelemetry.instrumentation.api.incubator.semconv.db.DbClientAttributesGetter;
+import io.opentelemetry.instrumentation.api.incubator.semconv.net.internal.ServerTarget;
+import io.opentelemetry.javaagent.instrumentation.couchbase.common.v2_0.CouchbaseRequestInfo;
+import io.opentelemetry.javaagent.instrumentation.couchbase.common.v2_0.CouchbaseRequestInfo.Node;
+import io.opentelemetry.semconv.incubating.DbIncubatingAttributes.DbSystemNameIncubatingValues;
+import java.net.SocketAddress;
+import javax.annotation.Nullable;
+
+final class CouchbaseAttributesGetter
+    implements DbClientAttributesGetter<CouchbaseRequestInfo, Void> {
+
+  @Override
+  public String getDbSystemName(CouchbaseRequestInfo couchbaseRequest) {
+    return DbSystemNameIncubatingValues.COUCHBASE;
+  }
+
+  @Override
+  @Nullable
+  public String getDbNamespace(CouchbaseRequestInfo couchbaseRequest) {
+    return couchbaseRequest.getBucket();
+  }
+
+  @Override
+  @Nullable
+  public String getDbQueryText(CouchbaseRequestInfo couchbaseRequest) {
+    return couchbaseRequest.isSqlQuery() ? null : couchbaseRequest.getQueryText();
+  }
+
+  @Override
+  @Nullable
+  public String getDbOperationName(CouchbaseRequestInfo couchbaseRequest) {
+    return couchbaseRequest.getOperation();
+  }
+
+  @Override
+  @Nullable
+  public String getServerAddress(CouchbaseRequestInfo couchbaseRequest) {
+    ServerTarget target = couchbaseRequest.getServerTarget();
+    return target == null ? null : target.getAddress();
+  }
+
+  @Override
+  @Nullable
+  public Integer getServerPort(CouchbaseRequestInfo couchbaseRequest) {
+    ServerTarget target = couchbaseRequest.getServerTarget();
+    // A target that names several seeds already carries the port of each of them
+    return target == null ? null : target.getPort();
+  }
+
+  @Override
+  @Nullable
+  public SocketAddress getNetworkPeerSocketAddress(
+      CouchbaseRequestInfo request, @Nullable Void unused) {
+    Node node = request.getNode();
+    return node == null ? null : node.getPeerAddress();
+  }
+}

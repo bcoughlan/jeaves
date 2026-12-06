@@ -1,0 +1,20 @@
+display_name: Lettuce
+description: >
+  This instrumentation enables database client spans and database client metrics for the Lettuce
+  Redis client.
+semantic_conventions:
+  - DATABASE_CLIENT_SPANS
+  - DATABASE_CLIENT_METRICS
+library_link: https://github.com/redis/lettuce
+configurations:
+  - name: otel.instrumentation.lettuce.connection-telemetry.enabled
+    declarative_name: java.lettuce.connection_telemetry.enabled
+    description: Enables connection telemetry spans for Redis connections.
+    type: boolean
+    default: false
+  - name: otel.instrumentation.lettuce.experimental-span-attributes
+    declarative_name: java.lettuce.experimental_span_attributes/development
+    description: Enables experimental span attribute `lettuce.command.cancelled`.
+    type: boolean
+    default: false
+  - ref: common.server-service-mapping

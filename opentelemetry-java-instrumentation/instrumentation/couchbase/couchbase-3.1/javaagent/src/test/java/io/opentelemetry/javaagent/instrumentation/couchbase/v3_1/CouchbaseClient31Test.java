@@ -1,0 +1,232 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.couchbase.v3_1;
+
+import static io.opentelemetry.api.common.AttributeKey.longKey;
+import static io.opentelemetry.api.common.AttributeKey.stringKey;
+import static io.opentelemetry.api.trace.SpanKind.CLIENT;
+import static io.opentelemetry.api.trace.SpanKind.INTERNAL;
+import static io.opentelemetry.instrumentation.testing.util.InstrumentationScopeAssertions.hasScopeName;
+import static io.opentelemetry.instrumentation.testing.util.TestLatestDeps.testLatestDeps;
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.equalTo;
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.satisfies;
+import static io.opentelemetry.semconv.DbAttributes.DB_COLLECTION_NAME;
+import static io.opentelemetry.semconv.DbAttributes.DB_NAMESPACE;
+import static io.opentelemetry.semconv.DbAttributes.DB_OPERATION_NAME;
+import static io.opentelemetry.semconv.DbAttributes.DB_SYSTEM_NAME;
+import static io.opentelemetry.semconv.NetworkAttributes.NETWORK_PEER_ADDRESS;
+import static io.opentelemetry.semconv.NetworkAttributes.NETWORK_PEER_PORT;
+import static io.opentelemetry.semconv.ServerAttributes.SERVER_ADDRESS;
+import static java.util.Collections.singleton;
+
+import com.couchbase.client.core.env.SeedNode;
+import com.couchbase.client.core.env.TimeoutConfig;
+import com.couchbase.client.core.error.DocumentNotFoundException;
+import com.couchbase.client.core.util.ConnectionString;
+import com.couchbase.client.java.Bucket;
+import com.couchbase.client.java.Cluster;
+import com.couchbase.client.java.ClusterOptions;
+import com.couchbase.client.java.Collection;
+import com.couchbase.client.java.env.ClusterEnvironment;
+import com.couchbase.client.java.json.JsonObject;
+import io.opentelemetry.instrumentation.testing.internal.AutoCleanupExtension;
+import io.opentelemetry.instrumentation.testing.junit.AgentInstrumentationExtension;
+import io.opentelemetry.instrumentation.testing.junit.InstrumentationExtension;
+import io.opentelemetry.sdk.testing.assertj.SpanDataAssert;
+import io.opentelemetry.sdk.trace.data.StatusData;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.output.Slf4jLogConsumer;
+import org.testcontainers.couchbase.BucketDefinition;
+import org.testcontainers.couchbase.CouchbaseContainer;
+import org.testcontainers.couchbase.CouchbaseService;
+
+@SuppressWarnings("deprecation") // using deprecated semconv
+class CouchbaseClient31Test {
+  private static final boolean EXPERIMENTAL_TELEMETRY =
+      Boolean.getBoolean("otel.instrumentation.couchbase.emit-experimental-telemetry");
+
+  @RegisterExtension
+  private static final InstrumentationExtension testing = AgentInstrumentationExtension.create();
+
+  @RegisterExtension
+  private static final AutoCleanupExtension cleanup = AutoCleanupExtension.create();
+
+  private static final Logger logger = LoggerFactory.getLogger("couchbase-container");
+
+  private static CouchbaseContainer couchbase;
+  private static String seedAddress;
+  private static int kvPort;
+  private static int clusterManagerPort;
+  private static int queryPort;
+  private static Cluster cluster;
+  private static Collection collection;
+
+  @BeforeAll
+  static void setup() {
+    couchbase =
+        new CouchbaseContainer("couchbase/server:7.6.0")
+            .withExposedPorts(8091)
+            .withEnabledServices(CouchbaseService.KV, CouchbaseService.QUERY)
+            .withBucket(new BucketDefinition("test").withPrimaryIndex(false))
+            .withLogConsumer(new Slf4jLogConsumer(logger))
+            .withStartupAttempts(5)
+            .withStartupTimeout(Duration.ofMinutes(2));
+    couchbase.start();
+    cleanup.deferAfterAll(couchbase::stop);
+
+    ClusterEnvironment environment =
+        ClusterEnvironment.builder()
+            .timeoutConfig(TimeoutConfig.kvTimeout(Duration.ofSeconds(30)))
+            .build();
+    cleanup.deferAfterAll(environment::shutdown);
+
+    ConnectionString.UnresolvedSocket seed =
+        ConnectionString.create(couchbase.getConnectionString()).hosts().get(0);
+    seedAddress = seed.hostname();
+    kvPort = seed.port();
+    clusterManagerPort = couchbase.getMappedPort(8091);
+    queryPort = couchbase.getMappedPort(8093);
+    cluster =
+        Cluster.connect(
+            singleton(
+                SeedNode.create(seedAddress, Optional.of(kvPort), Optional.of(clusterManagerPort))),
+            ClusterOptions.clusterOptions(couchbase.getUsername(), couchbase.getPassword())
+                .environment(environment));
+    cleanup.deferAfterAll(cluster::disconnect);
+
+    Bucket bucket = cluster.bucket("test");
+    collection = bucket.defaultCollection();
+
+    // Wait 1 minute due to slow startup contributing to flakiness
+    bucket.waitUntilReady(Duration.ofMinutes(1));
+  }
+
+  @Test
+  void testEmitsSpans() throws UnknownHostException {
+    try {
+      collection.get("id");
+    } catch (DocumentNotFoundException ignored) {
+      // Expected
+    }
+
+    String hostAddress = InetAddress.getByName(couchbase.getHost()).getHostAddress();
+    testing.waitAndAssertTracesWithoutScopeVersionVerification(trace -> {
+      if (EXPERIMENTAL_TELEMETRY) {
+        trace.hasSpansSatisfyingExactly(
+            span -> {
+              assertGetSpan(span, testLatestDeps() ? 0L : null);
+              span.hasNoParent();
+            },
+            span ->
+                span.hasName("dispatch_to_server")
+                    .hasKind(INTERNAL)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, "couchbase"),
+                        satisfies(stringKey("db.couchbase.local_id"), val -> val.isNotBlank()),
+                        satisfies(longKey("db.couchbase.operation_id"), val -> val.isNotNegative()),
+                        satisfies(
+                            longKey("db.couchbase.server_duration"), val -> val.isNotNegative()),
+                        equalTo(NETWORK_PEER_ADDRESS, hostAddress),
+                        equalTo(NETWORK_PEER_PORT, kvPort)));
+      } else {
+        trace.hasSpansSatisfyingExactly(span -> {
+          assertGetSpan(span, testLatestDeps() ? 0L : null);
+          span.hasNoParent();
+        });
+      }
+    });
+  }
+
+  @Test
+  void asyncWriteEmitsLifecycleSpans() {
+    collection.async().upsert("async-id", JsonObject.create().put("value", "test")).join();
+
+    testing.waitAndAssertTracesWithoutScopeVersionVerification(trace -> {
+      if (EXPERIMENTAL_TELEMETRY) {
+        trace.hasSpansSatisfyingExactly(
+            span -> {
+              assertOperationSpan(span, "upsert", testLatestDeps() ? 0L : null);
+              span.hasNoParent();
+            },
+            span -> span.hasName("request_encoding").hasKind(INTERNAL).hasParent(trace.getSpan(0)),
+            span ->
+                span.hasName("dispatch_to_server").hasKind(INTERNAL).hasParent(trace.getSpan(0)));
+      } else {
+        trace.hasSpansSatisfyingExactly(span -> {
+          assertOperationSpan(span, "upsert", testLatestDeps() ? 0L : null);
+          span.hasNoParent();
+        });
+      }
+    });
+  }
+
+  @Test
+  void capturesQueryPeerThroughChunkedHttpHandler() throws UnknownHostException {
+
+    cluster.query("SELECT 1");
+    String hostAddress = InetAddress.getByName(couchbase.getHost()).getHostAddress();
+
+    testing.waitAndAssertTracesWithoutScopeVersionVerification(trace -> {
+      if (EXPERIMENTAL_TELEMETRY) {
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("query " + serverAddress()).hasNoParent(),
+            span ->
+                span.hasName("dispatch_to_server")
+                    .hasKind(INTERNAL)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, "couchbase"),
+                        // The chunked HTTP handler reports a textual operation id.
+                        satisfies(stringKey("db.couchbase.operation_id"), val -> val.isNotBlank()),
+                        equalTo(NETWORK_PEER_ADDRESS, hostAddress),
+                        equalTo(NETWORK_PEER_PORT, queryPort)));
+      } else {
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasKind(CLIENT).hasName("query " + serverAddress()).hasNoParent());
+      }
+    });
+  }
+
+  private static void assertGetSpan(SpanDataAssert span, Long retries) {
+    assertOperationSpan(span, "get", retries);
+  }
+
+  private static void assertOperationSpan(SpanDataAssert span, String operation, Long retries) {
+    span.hasKind(CLIENT)
+        .hasName(operation + " _default")
+        .satisfies(hasScopeName("io.opentelemetry.couchbase-3.1"))
+        .hasStatus(StatusData.unset())
+        .hasAttributesSatisfyingExactly(
+            equalTo(DB_SYSTEM_NAME, "couchbase"),
+            equalTo(DB_NAMESPACE, "test"),
+            equalTo(DB_OPERATION_NAME, operation),
+            equalTo(DB_COLLECTION_NAME, "_default"),
+            equalTo(stringKey("db.couchbase.scope"), experimental("_default")),
+            equalTo(stringKey("db.couchbase.service"), experimental("kv")),
+            equalTo(longKey("db.couchbase.retries"), experimental(retries)),
+            equalTo(SERVER_ADDRESS, serverAddress()));
+  }
+
+  private static String serverAddress() {
+    String[] endpoints = {seedAddress + ":" + kvPort, seedAddress + ":" + clusterManagerPort};
+    Arrays.sort(endpoints);
+    return String.join(",", endpoints);
+  }
+
+  private static <T> T experimental(T value) {
+    return EXPERIMENTAL_TELEMETRY ? value : null;
+  }
+}

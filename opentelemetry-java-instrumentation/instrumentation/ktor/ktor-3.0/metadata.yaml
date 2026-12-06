@@ -1,0 +1,47 @@
+display_name: Ktor
+description: >
+  This instrumentation provides HTTP server spans and HTTP server metrics for the Ktor server,
+  and HTTP client spans and HTTP client metrics for the Ktor HTTP client.
+semantic_conventions:
+  - HTTP_SERVER_SPANS
+  - HTTP_SERVER_METRICS
+  - HTTP_CLIENT_SPANS
+  - HTTP_CLIENT_METRICS
+features:
+  - HTTP_ROUTE
+library_link: https://ktor.io/
+configurations:
+  - ref: http.known-methods
+  - ref: http.server.capture-request-headers
+  - ref: http.server.capture-response-headers
+  - ref: http.server.emit-experimental-telemetry
+  - ref: http.client.capture-request-headers
+  - ref: http.client.capture-response-headers
+  - ref: common.server-service-mapping
+  - ref: http.client.emit-experimental-telemetry
+  - declarative_name: java.common.http.client.url_template_rules
+    description: >
+      Rules for deriving low-cardinality URL templates (routes) from HTTP client request URLs. Only
+      applied when experimental HTTP client telemetry is enabled.
+    type: list
+    default: ""
+    declarative_type: structured_list
+    declarative_schema:
+      type: object
+      required:
+        - pattern
+        - template
+      properties:
+        pattern:
+          type: string
+          description: Regular expression matched against the request URL.
+          example: '/users/\d+'
+        template:
+          type: string
+          description: Template used to derive the low-cardinality route.
+          example: '/users/{id}'
+        override:
+          type: boolean
+          default: false
+          description: Whether this rule overrides an already-applied template.
+  - ref: sanitization.url.sensitive-query-parameters

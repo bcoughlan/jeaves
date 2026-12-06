@@ -1,0 +1,7 @@
+description: >
+  When the OSHI library is detected on the classpath, this instrumentation enables system metrics
+  for memory, disk, and network operations.
+display_name: OSHI
+semantic_conventions:
+  - SYSTEM_METRICS
+library_link: https://github.com/oshi/oshi/

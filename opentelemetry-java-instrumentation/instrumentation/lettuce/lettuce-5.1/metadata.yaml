@@ -1,0 +1,17 @@
+display_name: Lettuce
+description: >
+  This instrumentation enables database client spans and database client metrics for the Lettuce
+  Redis client.
+semantic_conventions:
+  - DATABASE_CLIENT_SPANS
+  - DATABASE_CLIENT_METRICS
+library_link: https://github.com/redis/lettuce
+configurations:
+  - name: otel.instrumentation.lettuce.query-sanitization.enabled
+    declarative_name: java.lettuce.query_sanitization.enabled
+    description: >
+      Enables query sanitization for Lettuce queries. Overrides
+      `otel.instrumentation.common.db.query-sanitization.enabled` for this instrumentation; when
+      unset, that setting applies.
+    type: boolean
+  - ref: common.db.query-sanitization.enabled

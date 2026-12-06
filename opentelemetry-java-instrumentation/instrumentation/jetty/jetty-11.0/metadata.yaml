@@ -1,0 +1,12 @@
+display_name: Eclipse Jetty
+description: This instrumentation enables HTTP server spans and HTTP server metrics for Jetty.
+semantic_conventions:
+  - HTTP_SERVER_SPANS
+  - HTTP_SERVER_METRICS
+library_link: https://eclipse.dev/jetty/
+configurations:
+  - ref: http.known-methods
+  - ref: http.server.capture-request-headers
+  - ref: http.server.capture-response-headers
+  - ref: http.server.emit-experimental-telemetry
+  - ref: common.capture-user-name

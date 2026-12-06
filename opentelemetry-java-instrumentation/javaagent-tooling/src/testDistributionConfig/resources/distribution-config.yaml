@@ -1,0 +1,19 @@
+file_format: "1.1"
+
+distribution:
+  javaagent:
+    force_synchronous_agent_listeners/development: false
+    thread_details_enabled: true
+    exclude_classes:
+      - com.example.excluded.Class1
+      - com.example.excluded.Class2
+    exclude_class_loaders:
+      - com.example.ExcludedClassLoader
+    instrumentation:
+      enabled:
+        - tomcat
+        - spring_webmvc
+        - armeria
+        - reactor_3_1
+      disabled:
+        - armeria_grpc

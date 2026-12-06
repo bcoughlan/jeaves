@@ -1,0 +1,20 @@
+display_name: JSP (JavaServer Pages)
+description: >
+  This instrumentation enables view spans for JSP page rendering and compilation (view spans are
+  disabled by default).
+features:
+  - VIEW_SPANS
+library_link: https://jakarta.ee/specifications/pages/
+configurations:
+  - name: otel.instrumentation.common.view-telemetry.enabled
+    declarative_name: java.common.view_telemetry.enabled
+    description: Enables the creation of experimental view spans.
+    type: boolean
+    default: false
+  - name: otel.instrumentation.jsp.experimental-span-attributes
+    declarative_name: java.jsp.experimental_span_attributes/development
+    description: >
+      Enables experimental span attributes `jsp.forwardOrigin`, `jsp.requestURL`, `jsp.compiler`,
+      and `jsp.classFQCN`.
+    type: boolean
+    default: false

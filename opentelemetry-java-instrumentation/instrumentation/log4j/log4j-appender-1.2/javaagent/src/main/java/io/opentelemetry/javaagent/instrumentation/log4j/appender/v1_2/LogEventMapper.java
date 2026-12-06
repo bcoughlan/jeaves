@@ -1,0 +1,181 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.log4j.appender.v1_2;
+
+import static io.opentelemetry.semconv.CodeAttributes.CODE_FILE_PATH;
+import static io.opentelemetry.semconv.CodeAttributes.CODE_FUNCTION_NAME;
+import static io.opentelemetry.semconv.CodeAttributes.CODE_LINE_NUMBER;
+import static io.opentelemetry.semconv.OtelAttributes.OTEL_EVENT_NAME;
+import static io.opentelemetry.semconv.incubating.ThreadIncubatingAttributes.THREAD_ID;
+import static io.opentelemetry.semconv.incubating.ThreadIncubatingAttributes.THREAD_NAME;
+
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.logs.LogRecordBuilder;
+import io.opentelemetry.api.logs.Severity;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.instrumentation.api.config.IncludeExclude;
+import io.opentelemetry.instrumentation.api.incubator.config.internal.DeclarativeConfigUtil;
+import io.opentelemetry.instrumentation.api.incubator.config.internal.SelectorConfig;
+import io.opentelemetry.instrumentation.api.internal.cache.Cache;
+import java.time.Instant;
+import java.util.Hashtable;
+import java.util.Map;
+import javax.annotation.Nullable;
+import org.apache.log4j.Category;
+import org.apache.log4j.MDC;
+import org.apache.log4j.Priority;
+import org.apache.log4j.spi.LocationInfo;
+
+public class LogEventMapper {
+
+  private static final Cache<String, AttributeKey<String>> mdcAttributeKeys = Cache.bounded(100);
+
+  public static final LogEventMapper INSTANCE = new LogEventMapper();
+  // copied from org.apache.log4j.Level because it was only introduced in 1.2.12
+  private static final int TRACE_INT = 5000;
+
+  private static final boolean CAPTURE_EXPERIMENTAL_ATTRIBUTES =
+      DeclarativeConfigUtil.getInstrumentationConfig(GlobalOpenTelemetry.get(), "log4j_appender")
+          .getBoolean("experimental_log_attributes/development", false);
+
+  private final IncludeExclude mdcAttributes;
+
+  private final boolean captureCodeAttributes =
+      DeclarativeConfigUtil.getInstrumentationConfig(GlobalOpenTelemetry.get(), "log4j_appender")
+          .getBoolean("capture_code_attributes/development", false);
+
+  private LogEventMapper() {
+    mdcAttributes =
+        SelectorConfig.resolveSelector(
+            DeclarativeConfigUtil.getInstrumentationConfig(
+                GlobalOpenTelemetry.get(), "log4j_appender"),
+            "log4j-appender",
+            "mdc-attributes");
+  }
+
+  @SuppressWarnings("deprecation") // using deprecated semconv
+  public void capture(
+      String fqcn,
+      Category logger,
+      Priority level,
+      @Nullable Object message,
+      @Nullable Throwable throwable) {
+    String instrumentationName = logger.getName();
+    if (instrumentationName == null || instrumentationName.isEmpty()) {
+      instrumentationName = "ROOT";
+    }
+    LogRecordBuilder builder =
+        GlobalOpenTelemetry.get()
+            .getLogsBridge()
+            .loggerBuilder(instrumentationName)
+            .build()
+            .logRecordBuilder();
+
+    // message
+    if (message != null) {
+      builder.setBody(String.valueOf(message));
+    }
+
+    // level
+    if (level != null) {
+      builder.setSeverity(levelToSeverity(level));
+      builder.setSeverityText(level.toString());
+    }
+
+    // throwable
+    if (throwable != null) {
+      builder.setException(throwable);
+    }
+
+    captureMdcAttributes(builder);
+
+    if (CAPTURE_EXPERIMENTAL_ATTRIBUTES) {
+      Thread currentThread = Thread.currentThread();
+      builder.setAttribute(THREAD_NAME, currentThread.getName());
+      builder.setAttribute(THREAD_ID, currentThread.getId());
+    }
+
+    if (captureCodeAttributes) {
+      LocationInfo locationInfo = new LocationInfo(new Throwable(), fqcn);
+      String fileName = locationInfo.getFileName();
+      builder.setAttribute(CODE_FILE_PATH, fileName);
+
+      builder.setAttribute(
+          CODE_FUNCTION_NAME, locationInfo.getClassName() + "." + locationInfo.getMethodName());
+
+      String lineNumber = locationInfo.getLineNumber();
+      int codeLineNo = -1;
+      if (!lineNumber.equals("?")) {
+        try {
+          codeLineNo = Integer.parseInt(lineNumber);
+        } catch (NumberFormatException ignored) {
+          // ignore
+        }
+      }
+      if (codeLineNo >= 0) {
+        builder.setAttribute(CODE_LINE_NUMBER, (long) codeLineNo);
+      }
+    }
+
+    // span context
+    builder.setContext(Context.current());
+
+    builder.setTimestamp(Instant.now());
+    builder.emit();
+  }
+
+  private void captureMdcAttributes(LogRecordBuilder builder) {
+
+    Hashtable<?, ?> context = MDC.getContext();
+    if (context == null) {
+      return;
+    }
+
+    Object otelEventName = context.get(OTEL_EVENT_NAME.getKey());
+    if (otelEventName instanceof String) {
+      builder.setEventName((String) otelEventName);
+    }
+
+    if (mdcAttributes.isEmpty()) {
+      return;
+    }
+
+    for (Map.Entry<?, ?> entry : context.entrySet()) {
+      String key = String.valueOf(entry.getKey());
+      if (!OTEL_EVENT_NAME.getKey().equals(key) && mdcAttributes.matches(key)) {
+        Object value = entry.getValue();
+        if (value != null) {
+          builder.setAttribute(getMdcAttributeKey(key), value.toString());
+        }
+      }
+    }
+  }
+
+  private static AttributeKey<String> getMdcAttributeKey(String key) {
+    return mdcAttributeKeys.computeIfAbsent(key, AttributeKey::stringKey);
+  }
+
+  private static Severity levelToSeverity(Priority level) {
+    int lev = level.toInt();
+    if (lev <= TRACE_INT) {
+      return Severity.TRACE;
+    }
+    if (lev <= Priority.DEBUG_INT) {
+      return Severity.DEBUG;
+    }
+    if (lev <= Priority.INFO_INT) {
+      return Severity.INFO;
+    }
+    if (lev <= Priority.WARN_INT) {
+      return Severity.WARN;
+    }
+    if (lev <= Priority.ERROR_INT) {
+      return Severity.ERROR;
+    }
+    return Severity.FATAL;
+  }
+}

@@ -1,0 +1,303 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.spring.data;
+
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.equalTo;
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.satisfies;
+import static io.opentelemetry.semconv.CodeAttributes.CODE_FUNCTION_NAME;
+import static io.opentelemetry.semconv.DbAttributes.DB_NAMESPACE;
+import static io.opentelemetry.semconv.DbAttributes.DB_QUERY_SUMMARY;
+import static io.opentelemetry.semconv.DbAttributes.DB_QUERY_TEXT;
+import static io.opentelemetry.semconv.DbAttributes.DB_SYSTEM_NAME;
+import static io.opentelemetry.semconv.incubating.DbIncubatingAttributes.DbSystemNameIncubatingValues.HSQLDB;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.instrumentation.testing.junit.AgentInstrumentationExtension;
+import io.opentelemetry.instrumentation.testing.junit.InstrumentationExtension;
+import io.opentelemetry.sdk.testing.assertj.TraceAssert;
+import io.opentelemetry.sdk.trace.data.StatusData;
+import java.util.List;
+import java.util.Optional;
+import org.hibernate.Version;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.springframework.dao.IncorrectResultSizeDataAccessException;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+@SuppressWarnings("deprecation") // TODO DB_CONNECTION_STRING deprecation
+public abstract class AbstractSpringJpaTest<
+    ENTITY, REPOSITORY extends JpaRepository<ENTITY, Long>> {
+
+  @RegisterExtension
+  private static final InstrumentationExtension testing = AgentInstrumentationExtension.create();
+
+  protected abstract ENTITY newCustomer(String firstName, String lastName);
+
+  protected abstract Long id(ENTITY customer);
+
+  protected abstract void setFirstName(ENTITY customer, String firstName);
+
+  protected abstract Class<REPOSITORY> repositoryClass();
+
+  protected abstract REPOSITORY repository();
+
+  protected abstract List<ENTITY> findByLastName(REPOSITORY repository, String lastName);
+
+  protected abstract List<ENTITY> findSpecialCustomers(REPOSITORY repository);
+
+  protected abstract Optional<ENTITY> findOneByLastName(REPOSITORY repository, String lastName);
+
+  protected void clearData() {
+    testing.clearData();
+  }
+
+  @Test
+  void testObjectMethod() {
+    REPOSITORY repo = repository();
+
+    testing.runWithSpan("toString test", repo::toString);
+
+    // Asserting that a span is NOT created for toString
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("toString test").hasTotalAttributeCount(0)));
+  }
+
+  static void assertHibernate4Trace(TraceAssert trace, String repoClassName) {
+    trace.hasSpansSatisfyingExactly(
+        span ->
+            span.hasName("JpaCustomerRepository.save")
+                .hasKind(SpanKind.INTERNAL)
+                .hasAttributesSatisfyingExactly(
+                    equalTo(CODE_FUNCTION_NAME, repoClassName + ".save")),
+        span ->
+            span.hasName("insert JpaCustomer")
+                .hasKind(SpanKind.CLIENT)
+                .hasParent(trace.getSpan(0))
+                .hasAttributesSatisfyingExactly(
+                    equalTo(DB_SYSTEM_NAME, HSQLDB),
+                    equalTo(DB_NAMESPACE, "test"),
+                    satisfies(DB_QUERY_TEXT, val -> val.startsWith("insert ")),
+                    equalTo(DB_QUERY_SUMMARY, "insert JpaCustomer")));
+  }
+
+  static void assertHibernateTrace(TraceAssert trace, String repoClassName) {
+    trace.hasSpansSatisfyingExactly(
+        span ->
+            span.hasName("JpaCustomerRepository.save")
+                .hasKind(SpanKind.INTERNAL)
+                .hasAttributesSatisfyingExactly(
+                    equalTo(CODE_FUNCTION_NAME, repoClassName + ".save")),
+        span ->
+            span.hasKind(SpanKind.CLIENT)
+                .satisfies(spanData -> {
+                  // Hibernate 5.x uses "hibernate_sequence", 6.x+ uses "JpaCustomer_SEQ"
+                  assertThat(spanData.getName())
+                      .isIn("call hibernate_sequence", "call JpaCustomer_SEQ");
+                })
+                .hasAttributesSatisfyingExactly(
+                    equalTo(DB_SYSTEM_NAME, HSQLDB),
+                    equalTo(DB_NAMESPACE, "test"),
+                    satisfies(DB_QUERY_TEXT, val -> val.startsWith("call next value for ")),
+                    satisfies(
+                        DB_QUERY_SUMMARY,
+                        val -> {
+                          val.isIn("call hibernate_sequence", "call JpaCustomer_SEQ");
+                        })),
+        span ->
+            span.hasName("insert JpaCustomer")
+                .hasKind(SpanKind.CLIENT)
+                .hasParent(trace.getSpan(0))
+                .hasAttributesSatisfyingExactly(
+                    equalTo(DB_SYSTEM_NAME, HSQLDB),
+                    equalTo(DB_NAMESPACE, "test"),
+                    satisfies(DB_QUERY_TEXT, val -> val.startsWith("insert ")),
+                    equalTo(DB_QUERY_SUMMARY, "insert JpaCustomer")));
+  }
+
+  @Test
+  void testCrud() {
+    boolean isHibernate4 = Version.getVersionString().startsWith("4.");
+    REPOSITORY repo = repository();
+    String repoClassName = repositoryClass().getName();
+
+    ENTITY customer = newCustomer("Bob", "Anonymous");
+
+    assertThat(id(customer)).isNull();
+    assertThat(repo.findAll()).isEmpty();
+
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span ->
+                span.hasName("JpaCustomerRepository.findAll")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(CODE_FUNCTION_NAME, repoClassName + ".findAll")),
+            span ->
+                span.hasName("select JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select ")),
+                        equalTo(DB_QUERY_SUMMARY, "select JpaCustomer"))));
+    clearData();
+
+    repo.save(customer);
+    assertThat(id(customer)).isNotNull();
+    Long savedId = id(customer);
+    if (isHibernate4) {
+      testing.waitAndAssertTraces(trace -> assertHibernate4Trace(trace, repoClassName));
+    } else {
+      testing.waitAndAssertTraces(trace -> assertHibernateTrace(trace, repoClassName));
+    }
+    clearData();
+
+    setFirstName(customer, "Bill");
+    repo.save(customer);
+    assertThat(id(customer)).isEqualTo(savedId);
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span ->
+                span.hasName("JpaCustomerRepository.save")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(CODE_FUNCTION_NAME, repoClassName + ".save")),
+            span ->
+                span.hasName("select JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select ")),
+                        equalTo(DB_QUERY_SUMMARY, "select JpaCustomer")),
+            span ->
+                span.hasName("update JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("update ")),
+                        equalTo(DB_QUERY_SUMMARY, "update JpaCustomer"))));
+    clearData();
+
+    customer = findByLastName(repo, "Anonymous").get(0);
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span ->
+                span.hasName("JpaCustomerRepository.findByLastName")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(CODE_FUNCTION_NAME, repoClassName + ".findByLastName")),
+            span ->
+                span.hasName("select JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select ")),
+                        equalTo(DB_QUERY_SUMMARY, "select JpaCustomer"))));
+    clearData();
+
+    repo.delete(customer);
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span ->
+                span.hasName("JpaCustomerRepository.delete")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(CODE_FUNCTION_NAME, repoClassName + ".delete")),
+            span ->
+                span.hasName("select JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select ")),
+                        equalTo(DB_QUERY_SUMMARY, "select JpaCustomer")),
+            span ->
+                span.hasName("delete JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("delete ")),
+                        equalTo(DB_QUERY_SUMMARY, "delete JpaCustomer"))));
+  }
+
+  @Test
+  void testCustomRepositoryMethod() {
+    REPOSITORY repo = repository();
+    String repoClassName = repositoryClass().getName();
+    List<ENTITY> customers = findSpecialCustomers(repo);
+
+    assertThat(customers).isEmpty();
+
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span ->
+                span.hasName("JpaCustomerRepository.findSpecialCustomers")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(CODE_FUNCTION_NAME, repoClassName + ".findSpecialCustomers")),
+            span ->
+                span.hasName("select JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select ")),
+                        equalTo(DB_QUERY_SUMMARY, "select JpaCustomer"))));
+  }
+
+  @Test
+  void testFailedRepositoryMethod() {
+    // given
+    REPOSITORY repo = repository();
+    String repoClassName = repositoryClass().getName();
+
+    String commonLastName = "Smith";
+    repo.save(newCustomer("Alice", commonLastName));
+    repo.save(newCustomer("Bob", commonLastName));
+    clearData();
+
+    // when
+    IncorrectResultSizeDataAccessException expectedException =
+        catchThrowableOfType(
+            () -> findOneByLastName(repo, commonLastName),
+            IncorrectResultSizeDataAccessException.class);
+
+    // then
+    assertThat(expectedException).isNotNull();
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span ->
+                span.hasName("JpaCustomerRepository.findOneByLastName")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasStatus(StatusData.error())
+                    .hasException(expectedException)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(CODE_FUNCTION_NAME, repoClassName + ".findOneByLastName")),
+            span ->
+                span.hasName("select JpaCustomer")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, HSQLDB),
+                        equalTo(DB_NAMESPACE, "test"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select ")),
+                        equalTo(DB_QUERY_SUMMARY, "select JpaCustomer"))));
+  }
+}

@@ -1,0 +1,38 @@
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.testcontainers-testing")
+}
+
+muzzle {
+  pass {
+    group.set("org.elasticsearch.client")
+    module.set("elasticsearch-rest-client")
+    versions.set("[6.4,7.0)")
+    assertInverse.set(true)
+  }
+
+  fail {
+    group.set("org.elasticsearch.client")
+    module.set("rest")
+    versions.set("(,)")
+  }
+}
+
+dependencies {
+  library("org.elasticsearch.client:elasticsearch-rest-client:6.4.0")
+
+  implementation(project(":instrumentation:elasticsearch:elasticsearch-rest-common-5.0:javaagent"))
+
+  testInstrumentation(project(":instrumentation:apache-httpclient:apache-httpclient-4.0:javaagent"))
+  testInstrumentation(project(":instrumentation:apache-httpasyncclient-4.1:javaagent"))
+  testInstrumentation(project(":instrumentation:elasticsearch:elasticsearch-rest-5.0:javaagent"))
+  testInstrumentation(project(":instrumentation:elasticsearch:elasticsearch-rest-7.0:javaagent"))
+
+  testImplementation("org.apache.logging.log4j:log4j-core:2.11.0")
+  testImplementation("org.apache.logging.log4j:log4j-api:2.11.0")
+  testImplementation("com.fasterxml.jackson.core:jackson-databind")
+
+  testImplementation("org.testcontainers:testcontainers-elasticsearch")
+
+  latestDepTestLibrary("org.elasticsearch.client:elasticsearch-rest-client:6.+") // see elasticsearch-rest-7.0 module
+}

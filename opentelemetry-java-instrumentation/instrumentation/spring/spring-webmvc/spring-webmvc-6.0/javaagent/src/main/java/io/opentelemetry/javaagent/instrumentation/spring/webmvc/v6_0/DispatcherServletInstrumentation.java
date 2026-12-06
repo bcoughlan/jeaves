@@ -1,0 +1,115 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.spring.webmvc.v6_0;
+
+import static io.opentelemetry.javaagent.extension.matcher.AgentElementMatchers.takesArguments;
+import static io.opentelemetry.javaagent.instrumentation.spring.webmvc.v6_0.SpringWebMvcSingletons.modelAndViewInstrumenter;
+import static net.bytebuddy.matcher.ElementMatchers.isProtected;
+import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
+
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
+import java.util.List;
+import javax.annotation.Nullable;
+import net.bytebuddy.asm.Advice;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.matcher.ElementMatcher;
+import org.springframework.context.ApplicationContext;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.servlet.ModelAndView;
+
+class DispatcherServletInstrumentation implements TypeInstrumentation {
+
+  @Override
+  public ElementMatcher<TypeDescription> typeMatcher() {
+    return named("org.springframework.web.servlet.DispatcherServlet");
+  }
+
+  @Override
+  public void transform(TypeTransformer transformer) {
+    transformer.applyAdviceToMethod(
+        isProtected()
+            .and(named("onRefresh"))
+            .and(takesArguments(named("org.springframework.context.ApplicationContext"))),
+        getClass().getName() + "$HandlerMappingAdvice");
+    transformer.applyAdviceToMethod(
+        isProtected()
+            .and(named("render"))
+            .and(takesArgument(0, named("org.springframework.web.servlet.ModelAndView"))),
+        getClass().getName() + "$RenderAdvice");
+  }
+
+  /**
+   * This advice creates a filter that has reference to the handlerMappings from DispatcherServlet
+   * which allows the mappings to be evaluated outside of regular request processing.
+   */
+  @SuppressWarnings("unused")
+  public static class HandlerMappingAdvice {
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void afterRefresh(
+        @Advice.Argument(0) ApplicationContext springCtx,
+        @Advice.FieldValue("handlerMappings") @Nullable List<HandlerMapping> handlerMappings) {
+
+      if (handlerMappings == null || !springCtx.containsBean("otelAutoDispatcherFilter")) {
+        return;
+      }
+
+      Object bean = springCtx.getBean("otelAutoDispatcherFilter");
+      if (bean instanceof OpenTelemetryHandlerMappingFilter openTelemetryHandlerMappingFilter) {
+        openTelemetryHandlerMappingFilter.setHandlerMappings(handlerMappings);
+      }
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class RenderAdvice {
+
+    public static class AdviceScope {
+      private final Context context;
+      private final Scope scope;
+
+      private AdviceScope(Context context, Scope scope) {
+        this.context = context;
+        this.scope = scope;
+      }
+
+      @Nullable
+      public static AdviceScope start(ModelAndView mv) {
+        Context parentContext = Context.current();
+        if (!modelAndViewInstrumenter().shouldStart(parentContext, mv)) {
+          return null;
+        }
+        Context context = modelAndViewInstrumenter().start(parentContext, mv);
+        return new AdviceScope(context, context.makeCurrent());
+      }
+
+      public void end(ModelAndView mv, @Nullable Throwable throwable) {
+        scope.close();
+        modelAndViewInstrumenter().end(context, mv, null, throwable);
+      }
+    }
+
+    @Nullable
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static AdviceScope onEnter(@Advice.Argument(0) ModelAndView mv) {
+      return AdviceScope.start(mv);
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void stopSpan(
+        @Advice.Argument(0) ModelAndView mv,
+        @Advice.Thrown @Nullable Throwable throwable,
+        @Advice.Enter @Nullable AdviceScope adviceScope) {
+      if (adviceScope != null) {
+        adviceScope.end(mv, throwable);
+      }
+    }
+  }
+}

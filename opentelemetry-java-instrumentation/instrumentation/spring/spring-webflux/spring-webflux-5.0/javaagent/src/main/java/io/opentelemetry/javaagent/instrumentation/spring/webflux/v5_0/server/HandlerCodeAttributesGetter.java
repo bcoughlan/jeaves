@@ -1,0 +1,31 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.spring.webflux.v5_0.server;
+
+import io.opentelemetry.instrumentation.api.semconv.code.CodeAttributesGetter;
+import org.springframework.web.method.HandlerMethod;
+
+class HandlerCodeAttributesGetter implements CodeAttributesGetter<Object> {
+  @Override
+  public Class<?> getCodeClass(Object handler) {
+    if (handler instanceof HandlerMethod) {
+      // Special case for requests mapped with annotations
+      HandlerMethod handlerMethod = (HandlerMethod) handler;
+      return handlerMethod.getMethod().getDeclaringClass();
+    } else {
+      return handler.getClass();
+    }
+  }
+
+  @Override
+  public String getCodeMethodName(Object handler) {
+    if (handler instanceof HandlerMethod) {
+      HandlerMethod handlerMethod = (HandlerMethod) handler;
+      return handlerMethod.getMethod().getName();
+    }
+    return "handle";
+  }
+}

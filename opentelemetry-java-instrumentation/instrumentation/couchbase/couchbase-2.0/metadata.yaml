@@ -1,0 +1,25 @@
+display_name: Couchbase Client
+description: >
+  This instrumentation enables database client spans and database client metrics for Couchbase 2.0
+  operations. It automatically traces key-value operations (get, upsert, replace, remove), view
+  queries, N1QL queries, and cluster management operations.
+semantic_conventions:
+  - DATABASE_CLIENT_SPANS
+  - DATABASE_CLIENT_METRICS
+library_link: https://github.com/couchbase/couchbase-java-client
+configurations:
+  - name: otel.instrumentation.couchbase.emit-experimental-telemetry
+    declarative_name: java.couchbase.emit_experimental_telemetry/development
+    description: >
+      Enables experimental span attributes for Couchbase 2.x. For Couchbase 3.x, also enables the
+      request_encoding and dispatch_to_server internal spans emitted by the SDK.
+    type: boolean
+    default: false
+  - name: otel.instrumentation.couchbase.query-sanitization.enabled
+    declarative_name: java.couchbase.query_sanitization.enabled
+    description: >
+      Enables query sanitization for Couchbase queries. Overrides
+      `otel.instrumentation.common.db.query-sanitization.enabled` for this instrumentation; when
+      unset, that setting applies.
+    type: boolean
+  - ref: common.db.query-sanitization.enabled

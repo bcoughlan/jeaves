@@ -1,0 +1,488 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.rabbitmq.v2_7;
+
+import static io.opentelemetry.javaagent.extension.matcher.AgentElementMatchers.hasClassesNamed;
+import static io.opentelemetry.javaagent.extension.matcher.AgentElementMatchers.implementsInterface;
+import static io.opentelemetry.javaagent.instrumentation.rabbitmq.v2_7.RabbitCommandInstrumentation.SpanHolder.CURRENT_RABBIT_CONTEXT;
+import static io.opentelemetry.javaagent.instrumentation.rabbitmq.v2_7.RabbitInstrumenterHelper.helper;
+import static io.opentelemetry.javaagent.instrumentation.rabbitmq.v2_7.RabbitSingletons.PROCESSING_OWNED_OUTSIDE_RABBIT_CLIENT;
+import static io.opentelemetry.javaagent.instrumentation.rabbitmq.v2_7.RabbitSingletons.channelInstrumenter;
+import static io.opentelemetry.javaagent.instrumentation.rabbitmq.v2_7.RabbitSingletons.receiveInstrumenter;
+import static java.util.logging.Level.FINE;
+import static net.bytebuddy.matcher.ElementMatchers.canThrow;
+import static net.bytebuddy.matcher.ElementMatchers.isGetter;
+import static net.bytebuddy.matcher.ElementMatchers.isMethod;
+import static net.bytebuddy.matcher.ElementMatchers.isPublic;
+import static net.bytebuddy.matcher.ElementMatchers.isSetter;
+import static net.bytebuddy.matcher.ElementMatchers.nameEndsWith;
+import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
+import static net.bytebuddy.matcher.ElementMatchers.not;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
+import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
+
+import com.rabbitmq.client.AMQP;
+import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.Consumer;
+import com.rabbitmq.client.GetResponse;
+import com.rabbitmq.client.MessageProperties;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.instrumentation.api.internal.InstrumenterUtil;
+import io.opentelemetry.instrumentation.api.internal.Timer;
+import io.opentelemetry.javaagent.bootstrap.CallDepth;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.logging.Logger;
+import javax.annotation.Nullable;
+import net.bytebuddy.asm.Advice;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.matcher.ElementMatcher;
+
+class RabbitChannelInstrumentation implements TypeInstrumentation {
+
+  @Override
+  public ElementMatcher<ClassLoader> classLoaderOptimization() {
+    return hasClassesNamed("com.rabbitmq.client.Channel");
+  }
+
+  @Override
+  public ElementMatcher<TypeDescription> typeMatcher() {
+    return implementsInterface(named("com.rabbitmq.client.Channel"))
+        // broken implementation that throws UnsupportedOperationException on getConnection() calls
+        .and(not(named("reactor.rabbitmq.ChannelProxy")));
+  }
+
+  @Override
+  public void transform(TypeTransformer transformer) {
+    // these transformations need to be applied in a specific order
+    transformer.applyAdviceToMethod(
+        isMethod()
+            .and(
+                not(
+                    isGetter()
+                        .or(isSetter())
+                        .or(nameEndsWith("Listener"))
+                        .or(nameEndsWith("Listeners"))
+                        .or(
+                            namedOneOf(
+                                "processAsync",
+                                "open",
+                                "close",
+                                "abort",
+                                "basicGet",
+                                "basicPublish",
+                                "basicAck",
+                                "basicNack",
+                                "basicReject"))))
+            .and(isPublic())
+            .and(canThrow(IOException.class).or(canThrow(InterruptedException.class))),
+        getClass().getName() + "$ChannelMethodAdvice");
+    transformer.applyAdviceToMethod(
+        named("basicPublish")
+            .and(takesArguments(6))
+            .and(takesArgument(0, String.class))
+            .and(takesArgument(1, String.class))
+            .and(takesArgument(4, named("com.rabbitmq.client.AMQP$BasicProperties"))),
+        getClass().getName() + "$ChannelPublishAdvice");
+    // amqp-client 5.30.0 added a ByteBuffer overload that ChannelN implements directly instead of
+    // delegating to the byte array one, so it needs its own advice; the trailing WriteListener
+    // argument is deliberately neither bound nor referenced, so that this stays loadable on the
+    // older versions that the instrumentation still supports
+    transformer.applyAdviceToMethod(
+        named("basicPublish")
+            .and(takesArguments(7))
+            .and(takesArgument(0, String.class))
+            .and(takesArgument(1, String.class))
+            .and(takesArgument(4, named("com.rabbitmq.client.AMQP$BasicProperties")))
+            .and(takesArgument(5, ByteBuffer.class)),
+        getClass().getName() + "$ChannelPublishByteBufferAdvice");
+    transformer.applyAdviceToMethod(
+        namedOneOf("basicAck", "basicNack", "basicReject")
+            .and(isPublic())
+            .and(takesArgument(0, long.class)),
+        getClass().getName() + "$ChannelSettleAdvice");
+    transformer.applyAdviceToMethod(
+        named("basicGet").and(takesArgument(0, String.class)),
+        getClass().getName() + "$ChannelGetAdvice");
+    transformer.applyAdviceToMethod(
+        named("basicConsume")
+            .and(takesArgument(0, String.class))
+            .and(takesArgument(6, named("com.rabbitmq.client.Consumer"))),
+        getClass().getName() + "$ChannelConsumeAdvice");
+  }
+
+  @SuppressWarnings("unused")
+  public static class ChannelMethodAdvice {
+
+    public static class ChannelMethodAdviceScope {
+      private final CallDepth callDepth;
+      @Nullable private final Context context;
+      @Nullable private final Scope scope;
+      @Nullable private final ChannelAndMethod request;
+
+      private ChannelMethodAdviceScope(
+          CallDepth callDepth,
+          @Nullable Context context,
+          @Nullable Scope scope,
+          @Nullable ChannelAndMethod request) {
+        this.callDepth = callDepth;
+        this.context = context;
+        this.scope = scope;
+        this.request = request;
+      }
+
+      public static ChannelMethodAdviceScope start(
+          CallDepth callDepth, Channel channel, String method, @Nullable Long deliveryTag) {
+        if (callDepth.getAndIncrement() > 0) {
+          return new ChannelMethodAdviceScope(callDepth, null, null, null);
+        }
+
+        Context parentContext = Context.current();
+        ChannelAndMethod request =
+            deliveryTag == null
+                ? ChannelAndMethod.create(channel, method)
+                : ChannelAndMethod.createSettle(channel, method, deliveryTag);
+
+        if (!channelInstrumenter(request).shouldStart(parentContext, request)) {
+          return new ChannelMethodAdviceScope(callDepth, null, null, null);
+        }
+
+        Context context = channelInstrumenter(request).start(parentContext, request);
+        CURRENT_RABBIT_CONTEXT.set(context);
+        helper().setChannelAndMethod(context, request);
+
+        return new ChannelMethodAdviceScope(callDepth, context, context.makeCurrent(), request);
+      }
+
+      public void end(@Nullable Throwable throwable) {
+        if (callDepth.decrementAndGet() > 0) {
+          return;
+        }
+        if (scope == null) {
+          return;
+        }
+
+        scope.close();
+
+        CURRENT_RABBIT_CONTEXT.remove();
+        channelInstrumenter(request).end(context, request, null, throwable);
+      }
+    }
+
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static ChannelMethodAdviceScope onEnter(
+        @Advice.This Channel channel, @Advice.Origin("Channel.#m") String method) {
+      return ChannelMethodAdviceScope.start(
+          CallDepth.forClass(Channel.class), channel, method, null);
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void stopSpan(
+        @Advice.Thrown @Nullable Throwable throwable,
+        @Advice.Enter ChannelMethodAdviceScope adviceScope) {
+      adviceScope.end(throwable);
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class ChannelSettleAdvice {
+
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static ChannelMethodAdvice.ChannelMethodAdviceScope onEnter(
+        @Advice.This Channel channel,
+        @Advice.Origin("Channel.#m") String method,
+        @Advice.Argument(0) long deliveryTag) {
+      return ChannelMethodAdvice.ChannelMethodAdviceScope.start(
+          CallDepth.forClass(Channel.class), channel, method, deliveryTag);
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void stopSpan(
+        @Advice.Thrown @Nullable Throwable throwable,
+        @Advice.Enter ChannelMethodAdvice.ChannelMethodAdviceScope adviceScope) {
+      adviceScope.end(throwable);
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class ChannelPublishAdvice {
+
+    private static final Logger logger = Logger.getLogger(ChannelPublishAdvice.class.getName());
+
+    public static class ChannelPublishAdviceScope {
+      private final CallDepth callDepth;
+      @Nullable private final Context context;
+      @Nullable private final Scope scope;
+      @Nullable private final ChannelAndMethod request;
+
+      private ChannelPublishAdviceScope(
+          CallDepth callDepth,
+          @Nullable Context context,
+          @Nullable Scope scope,
+          @Nullable ChannelAndMethod request) {
+        this.callDepth = callDepth;
+        this.context = context;
+        this.scope = scope;
+        this.request = request;
+      }
+
+      @Nullable
+      public Context getContext() {
+        return context;
+      }
+
+      public static ChannelPublishAdviceScope start(
+          Channel channel, String exchange, String routingKey) {
+        CallDepth callDepth = CallDepth.forClass(Channel.class);
+        if (callDepth.getAndIncrement() > 0) {
+          return new ChannelPublishAdviceScope(callDepth, null, null, null);
+        }
+
+        Context parentContext = Context.current();
+        ChannelAndMethod request = ChannelAndMethod.createPublish(channel, exchange, routingKey);
+
+        if (!channelInstrumenter(request).shouldStart(parentContext, request)) {
+          return new ChannelPublishAdviceScope(callDepth, null, null, null);
+        }
+
+        Context context = channelInstrumenter(request).start(parentContext, request);
+        CURRENT_RABBIT_CONTEXT.set(context);
+        helper().setChannelAndMethod(context, request);
+
+        return new ChannelPublishAdviceScope(callDepth, context, context.makeCurrent(), request);
+      }
+
+      public void end(@Nullable Throwable throwable) {
+        if (callDepth.decrementAndGet() > 0) {
+          return;
+        }
+        if (scope == null) {
+          return;
+        }
+
+        scope.close();
+
+        CURRENT_RABBIT_CONTEXT.remove();
+        channelInstrumenter(request).end(context, request, null, throwable);
+      }
+    }
+
+    @Advice.AssignReturned.ToArguments(
+        @Advice.AssignReturned.ToArguments.ToArgument(value = 4, index = 1))
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static Object[] setSpanNameAddHeaders(
+        @Advice.This Channel channel,
+        @Advice.Argument(0) String exchange,
+        @Advice.Argument(1) String routingKey,
+        @Advice.Argument(4) AMQP.BasicProperties originalProps) {
+      ChannelPublishAdviceScope adviceScope =
+          ChannelPublishAdviceScope.start(channel, exchange, routingKey);
+
+      try {
+        return new Object[] {adviceScope, addHeaders(adviceScope, originalProps)};
+      } catch (Throwable t) {
+        logger.log(FINE, "Failed to inject RabbitMQ message headers", t);
+        // the advice suppresses throwables, so a failure here would leave the scope, the call depth
+        // and the current rabbit context behind; publish the message without headers instead
+        return new Object[] {adviceScope, originalProps};
+      }
+    }
+
+    public static AMQP.BasicProperties addHeaders(
+        ChannelPublishAdviceScope adviceScope, @Nullable AMQP.BasicProperties originalProps) {
+      // when the span was not started, e.g. because it was suppressed, fall back to the current
+      // context so that the message headers still get injected
+      Context context = adviceScope.getContext();
+      if (context == null) {
+        context = Context.current();
+      }
+      Span span = Span.fromContext(context);
+      AMQP.BasicProperties props = originalProps;
+
+      if (span.getSpanContext().isValid()) {
+        // This is the internal behavior when props are null.  We're just doing it earlier now.
+        if (props == null) {
+          props = MessageProperties.MINIMAL_BASIC;
+        }
+        helper().onProps(context, span, props);
+
+        // We need to copy the BasicProperties and provide a header map we can modify
+        Map<String, Object> headers = props.getHeaders();
+        headers = (headers == null) ? new HashMap<>() : new HashMap<>(headers);
+
+        helper().inject(context, headers, MapSetter.INSTANCE);
+
+        props =
+            new AMQP.BasicProperties(
+                props.getContentType(),
+                props.getContentEncoding(),
+                headers,
+                props.getDeliveryMode(),
+                props.getPriority(),
+                props.getCorrelationId(),
+                props.getReplyTo(),
+                props.getExpiration(),
+                props.getMessageId(),
+                props.getTimestamp(),
+                props.getType(),
+                props.getUserId(),
+                props.getAppId(),
+                props.getClusterId());
+      }
+
+      return props;
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void stopSpan(
+        @Advice.Thrown @Nullable Throwable throwable, @Advice.Enter @Nullable Object[] enterArgs) {
+      if (enterArgs == null) {
+        return;
+      }
+      ((ChannelPublishAdviceScope) enterArgs[0]).end(throwable);
+    }
+  }
+
+  /**
+   * Instruments the {@link ByteBuffer} overload of {@code basicPublish} that amqp-client 5.30.0
+   * added. {@code Channel} declares it as a default method that delegates to the byte array
+   * overload, but {@code ChannelN} overrides it and publishes directly, so it would otherwise get
+   * no span and no context propagation.
+   */
+  @SuppressWarnings("unused")
+  public static class ChannelPublishByteBufferAdvice {
+
+    private static final Logger logger =
+        Logger.getLogger(ChannelPublishByteBufferAdvice.class.getName());
+
+    @Advice.AssignReturned.ToArguments(
+        @Advice.AssignReturned.ToArguments.ToArgument(value = 4, index = 1))
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static Object[] setSpanNameAddHeaders(
+        @Advice.This Channel channel,
+        @Advice.Argument(0) String exchange,
+        @Advice.Argument(1) String routingKey,
+        @Advice.Argument(4) AMQP.BasicProperties originalProps) {
+      ChannelPublishAdvice.ChannelPublishAdviceScope adviceScope =
+          ChannelPublishAdvice.ChannelPublishAdviceScope.start(channel, exchange, routingKey);
+
+      try {
+        return new Object[] {
+          adviceScope, ChannelPublishAdvice.addHeaders(adviceScope, originalProps)
+        };
+      } catch (Throwable t) {
+        logger.log(FINE, "Failed to inject RabbitMQ message headers", t);
+        // the advice suppresses throwables, so a failure here would leave the scope, the call depth
+        // and the current rabbit context behind; publish the message without headers instead
+        return new Object[] {adviceScope, originalProps};
+      }
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void stopSpan(
+        @Advice.Thrown @Nullable Throwable throwable, @Advice.Enter @Nullable Object[] enterArgs) {
+      if (enterArgs == null) {
+        return;
+      }
+      ((ChannelPublishAdvice.ChannelPublishAdviceScope) enterArgs[0]).end(throwable);
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class ChannelGetAdvice {
+
+    public static class ChannelGetAdviceScope {
+      private final CallDepth callDepth;
+      private final Timer timer;
+
+      private ChannelGetAdviceScope(CallDepth callDepth, Timer timer) {
+        this.callDepth = callDepth;
+        this.timer = timer;
+      }
+
+      public static ChannelGetAdviceScope start() {
+        CallDepth callDepth = CallDepth.forClass(Channel.class);
+        callDepth.getAndIncrement();
+        Timer timer = Timer.start();
+        return new ChannelGetAdviceScope(callDepth, timer);
+      }
+
+      public void end(
+          Channel channel,
+          String queue,
+          @Nullable GetResponse response,
+          @Nullable Throwable throwable) {
+        if (callDepth.decrementAndGet() > 0) {
+          return;
+        }
+        if (throwable == null && response == null) {
+          return;
+        }
+
+        Context parentContext = Context.current();
+        ReceiveRequest request = ReceiveRequest.create(queue, response, channel.getConnection());
+        if (!receiveInstrumenter().shouldStart(parentContext, request)) {
+          return;
+        }
+
+        // can't create span and put into scope in method enter above, because can't add parent
+        // after span creation
+        InstrumenterUtil.startAndEnd(
+            receiveInstrumenter(),
+            parentContext,
+            request,
+            null,
+            throwable,
+            timer.startTime(),
+            timer.now());
+      }
+    }
+
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static ChannelGetAdviceScope takeTimestamp() {
+      return ChannelGetAdviceScope.start();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
+    public static void extractAndStartSpan(
+        @Advice.This Channel channel,
+        @Advice.Argument(0) String queue,
+        @Advice.Return @Nullable GetResponse response,
+        @Advice.Thrown @Nullable Throwable throwable,
+        @Advice.Enter ChannelGetAdviceScope adviceScope) {
+      adviceScope.end(channel, queue, response, throwable);
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class ChannelConsumeAdvice {
+
+    @Advice.AssignReturned.ToArguments(@Advice.AssignReturned.ToArguments.ToArgument(6))
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static Object wrapConsumer(
+        @Advice.This Channel channel,
+        @Advice.Argument(0) String queue,
+        @Advice.Argument(6) Consumer consumer) {
+      // We have to save off the queue name here because it isn't available to the consumer later.
+      if (consumer != null && !(consumer instanceof TracedDelegatingConsumer)) {
+        return new TracedDelegatingConsumer(
+            queue,
+            consumer,
+            channel.getConnection(),
+            !Boolean.TRUE.equals(PROCESSING_OWNED_OUTSIDE_RABBIT_CLIENT.get(consumer)));
+      }
+
+      return consumer;
+    }
+  }
+}

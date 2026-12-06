@@ -1,0 +1,95 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.hibernate.v6_0;
+
+import static io.opentelemetry.api.common.AttributeKey.stringKey;
+import static io.opentelemetry.javaagent.instrumentation.hibernate.ExperimentalTestHelper.experimentalSatisfies;
+import static io.opentelemetry.javaagent.instrumentation.hibernate.ExperimentalTestHelper.sameExperimentalSessionIdAs;
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.equalTo;
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.satisfies;
+import static io.opentelemetry.semconv.DbAttributes.DB_NAMESPACE;
+import static io.opentelemetry.semconv.DbAttributes.DB_QUERY_SUMMARY;
+import static io.opentelemetry.semconv.DbAttributes.DB_QUERY_TEXT;
+import static io.opentelemetry.semconv.DbAttributes.DB_SYSTEM_NAME;
+import static java.util.Arrays.asList;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Named.named;
+
+import io.opentelemetry.api.trace.SpanKind;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Root;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+import org.hibernate.Session;
+import org.hibernate.query.Query;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class CriteriaTest extends AbstractHibernateTest {
+  private static Stream<Arguments> provideParameters() {
+    List<Consumer<Query<Value>>> interactions =
+        asList(Query::getResultList, Query::uniqueResult, Query::getSingleResultOrNull);
+
+    return Stream.of(
+        Arguments.of(named("getResultList", interactions.get(0))),
+        Arguments.of(named("uniqueResult", interactions.get(1))),
+        Arguments.of(named("getSingleResultOrNull", interactions.get(2))));
+  }
+
+  @SuppressWarnings("deprecation") // TODO DB_CONNECTION_STRING deprecation
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("provideParameters")
+  void testCriteriaQuery(Consumer<Query<Value>> interaction) {
+    testing.runWithSpan(
+        "parent",
+        () -> {
+          Session session = sessionFactory.openSession();
+          session.beginTransaction();
+          CriteriaBuilder criteriaBuilder = session.getCriteriaBuilder();
+          CriteriaQuery<Value> createQuery = criteriaBuilder.createQuery(Value.class);
+          Root<Value> root = createQuery.from(Value.class);
+          createQuery
+              .select(root)
+              .where(criteriaBuilder.like(root.get("name"), "Hello"))
+              .orderBy(criteriaBuilder.desc(root.get("name")));
+          Query<Value> query = session.createQuery(createQuery);
+          interaction.accept(query);
+          session.getTransaction().commit();
+          session.close();
+        });
+
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("parent").hasKind(SpanKind.INTERNAL).hasNoParent(),
+            span ->
+                span.hasName(
+                        "select io.opentelemetry.javaagent.instrumentation.hibernate.v6_0.Value")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        experimentalSatisfies(
+                            stringKey("hibernate.session_id"),
+                            val -> assertThat(val).isInstanceOf(String.class))),
+            span ->
+                span.hasName("select Value")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasParent(trace.getSpan(1))
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, "h2database"),
+                        equalTo(DB_NAMESPACE, "db1"),
+                        satisfies(DB_QUERY_TEXT, val -> val.startsWith("select")),
+                        equalTo(DB_QUERY_SUMMARY, "select Value")),
+            span ->
+                span.hasName("Transaction.commit")
+                    .hasKind(SpanKind.INTERNAL)
+                    .hasParent(trace.getSpan(0))
+                    .hasAttributesSatisfyingExactly(
+                        sameExperimentalSessionIdAs(trace.getSpan(1)))));
+  }
+}
