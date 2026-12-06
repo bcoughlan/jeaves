@@ -16,12 +16,11 @@ import okhttp3.ResponseBody;
 import okio.Buffer;
 
 /** Records OkHttp calls (as the application sees them) for Jeaves. */
-final class JeavesInterceptor implements Interceptor {
+final class JeavesInterceptor {
 
   private static final long MAX_PEEK = 1024 * 1024;
 
-  @Override
-  public Response intercept(Chain chain) throws IOException {
+  static Response intercept(Interceptor.Chain chain) throws IOException {
     HttpStep step = Jeaves.startHttpStep();
     Request request = chain.request();
     if (step == null) {
@@ -127,4 +126,6 @@ final class JeavesInterceptor implements Interceptor {
       return false;
     }
   }
+
+  private JeavesInterceptor() {}
 }

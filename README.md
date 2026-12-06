@@ -19,23 +19,31 @@ and result sets.
 ## Output format
 
 The output file is a YAML list with one entry per inbound request, written when the response is
-complete:
+complete. This is a real entry, recorded from a test app (an embedded Tomcat calling H2 and
+itself over HTTP):
 
 ```yaml
 - request: |
     POST /orders?source=test HTTP/1.1
-    content-type: application/json
-    authorization: <redacted>
+    connection: Upgrade, HTTP2-Settings
+    content-length: 29
     host: localhost:18080
+    http2-settings: AAEAAEAAAAIAAAAAAAMAAAAAAAQBAAAAAAUAAEAAAAYABgAA
+    upgrade: h2c
+    user-agent: Java-http-client/25.0.5.1
+    authorization: <redacted>
+    content-type: application/json
 
     {"item": "widget",
      "qty": 2}
   response: |
     HTTP/1.1 201
     Location: /orders/1
-    Content-Type: application/json
+    Content-Type: application/json;charset=ISO-8859-1
 
-    {"id":1, ...}
+    {"id":1,
+     "downstream":{"echo":"POST order 1"},
+     "received":{"item": "widget", "qty": 2}}
   steps:
     - type: db
       request: |-
@@ -59,7 +67,9 @@ complete:
         order 1
       response: |-
         HTTP/1.1 200
+        content-length: 23
         content-type: application/json
+        date: Sun, 06 Dec 2026 19:03:35 GMT
 
         {"echo":"POST order 1"}
 ```
@@ -120,6 +130,7 @@ Every option can also be given as an environment variable, e.g.
 | `otel.instrumentation.jeaves.capture-result-sets` | `true` | Capture JDBC result set rows. |
 | `otel.instrumentation.jeaves.max-result-set-rows` | `1000` | Maximum rows captured per result set. |
 | `otel.instrumentation.jeaves.redacted-headers` | `authorization,proxy-authorization,cookie,set-cookie` | Comma separated header names whose values are written as `<redacted>`. Set to an empty string to record everything. |
+| `otel.instrumentation.jeaves.excluded-headers` | `traceparent,tracestate,baggage` | Comma separated header names left out of the recording. The default drops the trace context headers the agent itself adds. |
 | `otel.instrumentation.jeaves.record-unsampled` | `false` | Record requests even when the OpenTelemetry sampler dropped their trace (see below). |
 
 ### Recording a percentage of requests
@@ -142,6 +153,20 @@ of a recorded request are always recorded with it.
 * The sampler works the same with `otel.traces.exporter=none`.
 * `-Dotel.instrumentation.jeaves.record-unsampled=true` records every request whatever the
   sampler decides.
+
+## Demo
+
+[`demo/`](demo) contains the test app used to produce the example above: an embedded Tomcat with
+servlets that read and write bodies in different ways, use JDBC (H2) and call a "downstream"
+endpoint with every supported HTTP client. After building the agent:
+
+```bash
+demo/run.sh
+```
+
+It writes `demo/build/recording.yaml`. Pass `-Drequests=N` style JVM options through
+`JAVA_OPTS`, e.g. `JAVA_OPTS="-Drequests=20 -Dotel.traces.sampler=traceidratio -Dotel.traces.sampler.arg=0.25" demo/run.sh`
+to see sampling at work.
 
 ## What is captured
 

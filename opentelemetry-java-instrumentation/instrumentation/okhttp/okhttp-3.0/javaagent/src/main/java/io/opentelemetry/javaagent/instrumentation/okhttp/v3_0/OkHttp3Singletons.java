@@ -32,7 +32,10 @@ public class OkHttp3Singletons {
       chain -> {
         try (Scope ignored =
             HttpClientRequestResendCount.initialize(Context.current()).makeCurrent()) {
-          return chain.proceed(chain.request());
+          // Jeaves records the call as the application sees it (this is the first interceptor);
+          // done here rather than in an interceptor of its own to keep the client's interceptor
+          // list unchanged
+          return JeavesInterceptor.intercept(chain);
         }
       };
 
@@ -41,12 +44,6 @@ public class OkHttp3Singletons {
 
   private static final Interceptor tracingInterceptor =
       new TracingInterceptor(instrumenter, GlobalOpenTelemetry.getPropagators());
-
-  private static final Interceptor jeavesInterceptor = new JeavesInterceptor();
-
-  public static Interceptor jeavesInterceptor() {
-    return jeavesInterceptor;
-  }
 
   public static Interceptor contextInterceptor() {
     return contextInterceptor;
