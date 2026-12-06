@@ -1,0 +1,44 @@
+description: >
+  This instrumentation bridges Log4j log events to OpenTelemetry logs.
+display_name: Log4j
+library_link: https://logging.apache.org/log4j/1.2/
+features:
+  - LOGGING_BRIDGE
+configurations:
+  - name: otel.instrumentation.log4j-appender.experimental-log-attributes
+    declarative_name: java.log4j_appender.experimental_log_attributes/development
+    description: >
+      Enables the capture of experimental log attributes, including thread name and thread ID.
+    type: boolean
+    default: false
+  - name: otel.instrumentation.log4j-appender.experimental.mdc-attributes.included
+    declarative_name: java.log4j_appender.mdc_attributes/development.included
+    description: >
+      Comma-separated list of case-sensitive glob patterns for MDC keys to capture as log
+      attributes. "*" matches any number of characters and "?" matches one character. No MDC
+      attributes are captured unless included or excluded patterns are configured. "*" captures all
+      MDC attributes.
+    type: list
+    default: ''
+    examples:
+      - "custom-mdc-key"
+      - "request-*,user-?"
+  - name: otel.instrumentation.log4j-appender.experimental.mdc-attributes.excluded
+    declarative_name: java.log4j_appender.mdc_attributes/development.excluded
+    description: >
+      Comma-separated list of case-sensitive glob patterns for MDC keys not to capture as log
+      attributes. "*" matches any number of characters and "?" matches one character. Excluded
+      patterns take precedence over included patterns. If only excluded patterns are configured, all
+      other MDC attributes are captured, which may expose sensitive information.
+    type: list
+    default: ''
+    examples:
+      - "*-secret"
+      - "password,token"
+  - name: otel.instrumentation.log4j-appender.experimental.capture-code-attributes
+    declarative_name: java.log4j_appender.capture_code_attributes/development
+    description: >
+      Enables the capture of code location attributes, including file path, class name, method
+      name, and line number.
+    type: boolean
+    default: false

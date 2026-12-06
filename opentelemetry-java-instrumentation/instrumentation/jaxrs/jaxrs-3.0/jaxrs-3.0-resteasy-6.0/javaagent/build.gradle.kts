@@ -1,0 +1,60 @@
+import io.opentelemetry.instrumentation.gradle.executions
+import io.opentelemetry.instrumentation.gradle.telemetryConfig
+
+plugins {
+  id("otel.javaagent-instrumentation")
+}
+
+muzzle {
+  pass {
+    group.set("org.jboss.resteasy")
+    module.set("resteasy-core")
+    versions.set("[6.0.0.Final,)")
+    assertInverse.set(true)
+  }
+}
+
+otelJava {
+  minJavaVersionSupported.set(JavaVersion.VERSION_11)
+}
+
+dependencies {
+  bootstrap(project(":instrumentation:jaxrs:jaxrs-common:bootstrap"))
+
+  compileOnly("jakarta.ws.rs:jakarta.ws.rs-api:3.0.0")
+  library("org.jboss.resteasy:resteasy-core:6.0.0.Final")
+
+  implementation(project(":instrumentation:jaxrs:jaxrs-3.0:jaxrs-common-3.0:javaagent"))
+
+  testInstrumentation(project(":instrumentation:jaxrs:jaxrs-3.0:jaxrs-annotations-3.0:javaagent"))
+  testInstrumentation(project(":instrumentation:servlet:servlet-5.0:javaagent"))
+  testInstrumentation(project(":instrumentation:jaxrs:jaxrs-2.0:jaxrs-2.0-cxf-3.2:javaagent"))
+  testInstrumentation(project(":instrumentation:jaxrs:jaxrs-2.0:jaxrs-2.0-jersey-2.0:javaagent"))
+  testInstrumentation(project(":instrumentation:jaxrs:jaxrs-2.0:jaxrs-2.0-resteasy-3.0:javaagent"))
+  testInstrumentation(project(":instrumentation:jaxrs:jaxrs-2.0:jaxrs-2.0-resteasy-3.1:javaagent"))
+  testInstrumentation(project(":instrumentation:jaxrs:jaxrs-3.0:jaxrs-3.0-jersey-3.0:javaagent"))
+  testImplementation(project(":instrumentation:jaxrs:jaxrs-3.0:jaxrs-common-3.0:testing"))
+  testImplementation("org.eclipse.jetty:jetty-webapp:11.0.0")
+  testLibrary("org.jboss.resteasy:resteasy-undertow:6.0.0.Final") {
+    exclude("org.jboss.resteasy", "resteasy-client")
+  }
+  testLibrary("org.jboss.resteasy:resteasy-servlet-initializer:6.0.0.Final")
+}
+
+testing.suites {
+  executions("test") {
+    configureEach {
+      systemProperty("testLatestDeps", otelProps.testLatestDeps)
+      if (otelProps.denyUnsafe) {
+        enabled = false
+      }
+    }
+    register("Experimental") {
+      telemetryConfig("otel.instrumentation.common.controller-telemetry.enabled", "true")
+      telemetryConfig("otel.instrumentation.jaxrs.experimental-span-attributes", "true")
+    }
+    register("ControllerTelemetry") {
+      telemetryConfig("otel.instrumentation.common.controller-telemetry.enabled", "true")
+    }
+  }
+}

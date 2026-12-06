@@ -1,0 +1,23 @@
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.nullaway-conventions")
+}
+
+muzzle {
+  pass {
+    group.set("com.alibaba")
+    module.set("druid")
+    versions.set("(,)")
+    skip("1.0.30") // 1.0.30 pom references a non-existent parent
+  }
+}
+
+dependencies {
+  library("com.alibaba:druid:1.0.0")
+
+  implementation(project(":instrumentation:alibaba-druid-1.0:library"))
+  implementation(project(":instrumentation:jdbc:javaagent-common"))
+  bootstrap(project(":instrumentation:jdbc:bootstrap"))
+
+  testImplementation(project(":instrumentation:alibaba-druid-1.0:testing"))
+}

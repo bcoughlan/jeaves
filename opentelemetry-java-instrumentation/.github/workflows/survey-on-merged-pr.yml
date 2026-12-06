@@ -1,0 +1,18 @@
+name: Survey on Merged PR by Non-Member
+
+on:
+  pull_request_target:
+    # zizmor: ignore[dangerous-triggers] This only calls the trusted reusable
+    # workflow; no PR code is checked out or executed.
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  survey:
+    uses: open-telemetry/shared-workflows/.github/workflows/survey-on-merged-pr.yml@38321f3f264e820a68c4d8dc4bb207638626bc54 # v0.27.0
+    with:
+      client_id: ${{ vars.OTELBOT_CLIENT_ID }}
+    secrets:
+      private_key: ${{ secrets.OTELBOT_PRIVATE_KEY }}

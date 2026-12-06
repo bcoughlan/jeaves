@@ -1,0 +1,88 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.instrumentation.cassandra.v4_4;
+
+import com.datastax.oss.driver.api.core.CqlIdentifier;
+import com.datastax.oss.driver.api.core.cql.ExecutionInfo;
+import com.datastax.oss.driver.api.core.metadata.EndPoint;
+import com.datastax.oss.driver.api.core.metadata.Node;
+import com.datastax.oss.driver.internal.core.metadata.DefaultEndPoint;
+import io.opentelemetry.instrumentation.api.incubator.semconv.db.SqlClientAttributesGetter;
+import io.opentelemetry.instrumentation.api.incubator.semconv.net.internal.ServerTarget;
+import io.opentelemetry.instrumentation.cassandra.v4_4.internal.CassandraNetworkPeer;
+import java.net.SocketAddress;
+import java.util.Collection;
+import javax.annotation.Nullable;
+
+final class CassandraSqlAttributesGetter
+    implements SqlClientAttributesGetter<CassandraRequest, ExecutionInfo> {
+  // copied from DbIncubatingAttributes.DbSystemNameIncubatingValues
+  private static final String CASSANDRA = "cassandra";
+
+  @Override
+  public String getDbSystemName(CassandraRequest request) {
+    return CASSANDRA;
+  }
+
+  @Override
+  @Nullable
+  public String getDbNamespace(CassandraRequest request) {
+    return request.getSession().getKeyspace().map(CqlIdentifier::toString).orElse(null);
+  }
+
+  @Override
+  public Collection<String> getRawQueryTexts(CassandraRequest request) {
+    return request.getQueryTexts();
+  }
+
+  @Override
+  @Nullable
+  public Long getDbOperationBatchSize(CassandraRequest request) {
+    return request.getBatchSize();
+  }
+
+  @Override
+  @Nullable
+  public String getServerAddress(CassandraRequest request) {
+    ServerTarget serverTarget = request.getServerTarget();
+    return serverTarget == null ? null : serverTarget.getAddress();
+  }
+
+  @Override
+  @Nullable
+  public Integer getServerPort(CassandraRequest request) {
+    ServerTarget serverTarget = request.getServerTarget();
+    return serverTarget == null ? null : serverTarget.getPort();
+  }
+
+  @Nullable
+  @Override
+  public SocketAddress getNetworkPeerSocketAddress(
+      CassandraRequest request, @Nullable ExecutionInfo executionInfo) {
+    if (executionInfo == null) {
+      return null;
+    }
+    SocketAddress peer = CassandraNetworkPeer.getExecutionInfoPeer(executionInfo);
+    if (peer != null) {
+      return peer;
+    }
+    Node coordinator = executionInfo.getCoordinator();
+    if (coordinator == null) {
+      return null;
+    }
+    EndPoint endPoint = coordinator.getEndPoint();
+    if (endPoint instanceof DefaultEndPoint) {
+      // resolve() returns an existing InetSocketAddress, it does not do a dns resolve,
+      return endPoint.resolve();
+    }
+    return null;
+  }
+
+  @Override
+  public boolean isParameterizedQuery(CassandraRequest request, int queryIndex) {
+    return request.isParameterizedQuery(queryIndex);
+  }
+}

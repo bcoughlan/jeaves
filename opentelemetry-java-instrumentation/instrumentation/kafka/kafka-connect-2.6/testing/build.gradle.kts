@@ -1,0 +1,49 @@
+import io.opentelemetry.instrumentation.gradle.executions
+import io.opentelemetry.instrumentation.gradle.telemetryConfig
+
+plugins {
+  id("otel.java-conventions")
+  id("otel.testcontainers-testing")
+}
+
+otelJava {
+  minJavaVersionSupported.set(JavaVersion.VERSION_11)
+}
+
+val agentShadowJar = project(":javaagent").tasks.named<Jar>("shadowJar")
+
+dependencies {
+  testImplementation(project(":smoke-tests"))
+  testImplementation("io.opentelemetry.javaagent:opentelemetry-testing-common")
+  testImplementation("io.opentelemetry:opentelemetry-sdk-testing")
+  testImplementation("org.apache.kafka:kafka-clients:3.6.1")
+  testImplementation("io.opentelemetry:opentelemetry-exporter-logging")
+  testImplementation("io.opentelemetry:opentelemetry-exporter-otlp")
+  testImplementation(project(":instrumentation:kafka:kafka-clients:kafka-clients-2.6:library"))
+
+  testImplementation("org.testcontainers:testcontainers-postgresql") // For PostgreSQLContainer
+  testImplementation("org.postgresql:postgresql:42.7.2") // PostgreSQL JDBC driver
+  testImplementation("org.testcontainers:testcontainers-mongodb") // For MongoDBContainer
+  testImplementation("org.mongodb:mongodb-driver-sync:4.11.0") // MongoDB Java driver
+
+  testImplementation("org.testcontainers:testcontainers")
+  testImplementation("io.rest-assured:rest-assured:5.5.5")
+  testImplementation("com.fasterxml.jackson.core:jackson-databind")
+}
+
+testing.suites {
+  executions("test") {
+    configureEach {
+      dependsOn(agentShadowJar)
+      systemProperty("io.opentelemetry.smoketest.agent.shadowJar.path", agentShadowJar.get().archiveFile.get().toString())
+    }
+
+    register("ReceiveTelemetry") {
+      filter {
+        includeTestsMatching("io.opentelemetry.instrumentation.kafkaconnect.v2_6.MongoKafkaConnectSinkTaskTest.testSingleMessage")
+      }
+
+      telemetryConfig("otel.instrumentation.common.messaging.experimental.receive-telemetry.enabled", "true")
+    }
+  }
+}

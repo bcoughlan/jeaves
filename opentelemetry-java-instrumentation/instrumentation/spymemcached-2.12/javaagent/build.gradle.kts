@@ -1,0 +1,48 @@
+import io.opentelemetry.instrumentation.gradle.executions
+import io.opentelemetry.instrumentation.gradle.telemetryConfig
+import io.opentelemetry.instrumentation.gradle.unitTests
+
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.testcontainers-testing")
+}
+
+muzzle {
+  pass {
+    group.set("net.spy")
+    module.set("spymemcached")
+    versions.set("[2.12.0,)")
+    assertInverse.set(true)
+  }
+}
+
+dependencies {
+  library("net.spy:spymemcached:2.12.0")
+
+  compileOnly("com.google.auto.value:auto-value-annotations")
+  annotationProcessor("com.google.auto.value:auto-value")
+
+  testImplementation("com.google.guava:guava:33.7.2-jre")
+}
+
+testing.suites {
+  unitTests {
+    dependencies {
+      implementation("net.spy:spymemcached:2.12.0")
+    }
+  }
+
+  executions("test") {
+    configureEach {
+      systemProperty("testLatestDeps", otelProps.testLatestDeps)
+    }
+
+    register("Experimental") {
+      telemetryConfig("otel.instrumentation.spymemcached.experimental-span-attributes", "true")
+    }
+  }
+}
+
+tasks.check {
+  dependsOn(testing.suites)
+}

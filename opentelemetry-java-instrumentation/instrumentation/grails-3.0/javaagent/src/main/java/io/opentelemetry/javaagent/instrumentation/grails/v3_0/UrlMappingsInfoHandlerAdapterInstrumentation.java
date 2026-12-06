@@ -1,0 +1,53 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.grails.v3_0;
+
+import static io.opentelemetry.javaagent.instrumentation.grails.v3_0.GrailsServerSpanNaming.serverSpanName;
+import static net.bytebuddy.matcher.ElementMatchers.isPublic;
+import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
+
+import io.opentelemetry.context.Context;
+import io.opentelemetry.instrumentation.api.semconv.http.HttpServerRoute;
+import io.opentelemetry.instrumentation.api.semconv.http.HttpServerRouteSource;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
+import net.bytebuddy.asm.Advice;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.matcher.ElementMatcher;
+import org.grails.web.mapping.mvc.GrailsControllerUrlMappingInfo;
+
+class UrlMappingsInfoHandlerAdapterInstrumentation implements TypeInstrumentation {
+  @Override
+  public ElementMatcher<TypeDescription> typeMatcher() {
+    return named("org.grails.web.mapping.mvc.UrlMappingsInfoHandlerAdapter");
+  }
+
+  @Override
+  public void transform(TypeTransformer transformer) {
+    transformer.applyAdviceToMethod(
+        isPublic().and(named("handle")).and(takesArgument(2, named(Object.class.getName()))),
+        getClass().getName() + "$ServerSpanNameAdvice");
+  }
+
+  @SuppressWarnings("unused")
+  public static class ServerSpanNameAdvice {
+
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static void nameSpan(@Advice.Argument(2) Object handler) {
+
+      if (handler instanceof GrailsControllerUrlMappingInfo) {
+        Context parentContext = Context.current();
+
+        HttpServerRoute.update(
+            parentContext,
+            HttpServerRouteSource.CONTROLLER,
+            serverSpanName(),
+            (GrailsControllerUrlMappingInfo) handler);
+      }
+    }
+  }
+}

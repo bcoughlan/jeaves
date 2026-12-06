@@ -1,0 +1,9 @@
+display_name: Eclipse Mojarra
+description: >
+  This instrumentation enables controller spans for Mojarra JSF action listeners (controller spans
+  are disabled by default).
+features:
+  - CONTROLLER_SPANS
+library_link: https://github.com/eclipse-ee4j/mojarra
+configurations:
+  - ref: common.controller-telemetry.enabled

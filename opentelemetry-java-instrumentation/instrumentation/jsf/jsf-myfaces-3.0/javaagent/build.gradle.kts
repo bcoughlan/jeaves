@@ -1,0 +1,45 @@
+plugins {
+  id("otel.javaagent-instrumentation")
+}
+
+muzzle {
+  pass {
+    group.set("org.apache.myfaces.core")
+    module.set("myfaces-impl")
+    versions.set("[3,)")
+    assertInverse.set(true)
+    extraDependency("jakarta.el:jakarta.el-api:4.0.0")
+  }
+}
+
+otelJava {
+  minJavaVersionSupported.set(JavaVersion.VERSION_11)
+}
+
+dependencies {
+  // can't use library for now because 6.1.0-M1 is latest and its POM refers to a missing parent POM
+  // switch back to library when a new version is released
+  // library("jakarta.el:jakarta.el-api:4.0.0")
+  compileOnly("jakarta.el:jakarta.el-api:4.0.0")
+  testImplementation("jakarta.el:jakarta.el-api:4.0.0")
+  library("org.apache.myfaces.core:myfaces-api:3.0.2")
+  testLibrary("org.apache.myfaces.core:myfaces-impl:3.0.2")
+
+  implementation(project(":instrumentation:jsf:jsf-common-jakarta:javaagent"))
+  testImplementation(project(":instrumentation:jsf:jsf-common-jakarta:testing"))
+
+  testInstrumentation(project(":instrumentation:servlet:servlet-5.0:javaagent"))
+  testInstrumentation(project(":instrumentation:jsf:jsf-myfaces-1.2:javaagent"))
+
+  // JSF 4+ requires CDI instead of BeanManager, the test should be upgraded first
+  latestDepTestLibrary("jakarta.el:jakarta.el-api:4.+") // related dependency
+  latestDepTestLibrary("org.apache.myfaces.core:myfaces-api:3.+") // documented limitation
+  latestDepTestLibrary("org.apache.myfaces.core:myfaces-impl:3.+") // documented limitation
+}
+
+tasks {
+  test {
+    jvmArgs("-Dotel.instrumentation.common.controller-telemetry.enabled=true")
+    systemProperty("metadataConfig", "otel.instrumentation.common.controller-telemetry.enabled=true")
+  }
+}

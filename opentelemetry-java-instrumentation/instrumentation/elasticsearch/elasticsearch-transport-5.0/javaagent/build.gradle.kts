@@ -1,0 +1,61 @@
+import io.opentelemetry.instrumentation.gradle.executions
+import io.opentelemetry.instrumentation.gradle.telemetryConfig
+
+plugins {
+  id("otel.javaagent-instrumentation")
+}
+
+muzzle {
+  pass {
+    group.set("org.elasticsearch.client")
+    module.set("transport")
+    versions.set("[5.0.0,5.3.0)")
+    // version 8.8.0 depends on elasticsearch:elasticsearch-preallocate which doesn't exist
+    excludeDependency("org.elasticsearch:elasticsearch-preallocate")
+    assertInverse.set(true)
+  }
+  pass {
+    group.set("org.elasticsearch")
+    module.set("elasticsearch")
+    versions.set("[5.0.0,5.3.0)")
+    // version 8.8.0 depends on elasticsearch:elasticsearch-preallocate which doesn't exist
+    excludeDependency("org.elasticsearch:elasticsearch-preallocate")
+    assertInverse.set(true)
+  }
+}
+
+dependencies {
+  compileOnly("org.elasticsearch.client:transport:5.0.0")
+
+  implementation(project(":instrumentation:elasticsearch:elasticsearch-transport-common-5.0:javaagent"))
+
+  // Ensure no cross interference
+  testInstrumentation(project(":instrumentation:elasticsearch:elasticsearch-rest-5.0:javaagent"))
+  testInstrumentation(project(":instrumentation:elasticsearch:elasticsearch-transport-5.3:javaagent"))
+  testInstrumentation(project(":instrumentation:elasticsearch:elasticsearch-transport-6.0:javaagent"))
+  testInstrumentation(project(":instrumentation:apache-httpasyncclient-4.1:javaagent"))
+  testInstrumentation(project(":instrumentation:netty:netty-4.1:javaagent"))
+
+  testImplementation(project(":instrumentation:elasticsearch:elasticsearch-transport-common-5.0:testing"))
+  testImplementation("org.apache.logging.log4j:log4j-core:2.11.0")
+  testImplementation("org.apache.logging.log4j:log4j-api:2.11.0")
+
+  testLibrary("org.elasticsearch.plugin:transport-netty3-client:5.0.0")
+  testLibrary("org.elasticsearch.client:transport:5.0.0")
+
+  latestDepTestLibrary("org.elasticsearch.plugin:transport-netty3-client:5.2.+") // see elasticsearch-transport-5.3 module
+  latestDepTestLibrary("org.elasticsearch.client:transport:5.2.+") // see elasticsearch-transport-5.3 module
+}
+
+testing.suites {
+  executions("test") {
+    configureEach {
+      // required on jdk17
+      jvmArgs("--add-opens=java.base/java.nio=ALL-UNNAMED")
+      jvmArgs("-XX:+IgnoreUnrecognizedVMOptions")
+    }
+    register("Experimental") {
+      telemetryConfig("otel.instrumentation.elasticsearch.experimental-span-attributes", "true")
+    }
+  }
+}

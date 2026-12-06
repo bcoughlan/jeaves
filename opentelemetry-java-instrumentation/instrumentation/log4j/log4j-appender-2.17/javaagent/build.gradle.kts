@@ -1,0 +1,100 @@
+import io.opentelemetry.instrumentation.gradle.executions
+
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.nullaway-conventions")
+}
+
+muzzle {
+  pass {
+    group.set("org.apache.logging.log4j")
+    module.set("log4j-core")
+    versions.set("[2.0,)")
+    assertInverse.set(true)
+  }
+}
+
+dependencies {
+  testInstrumentation(project(":instrumentation:log4j:log4j-appender-1.2:javaagent"))
+
+  library("org.apache.logging.log4j:log4j-core:2.0")
+
+  implementation(project(":instrumentation:log4j:log4j-appender-2.17:library"))
+
+  testImplementation(project(":instrumentation:log4j:log4j-appender-2.17:testing"))
+
+  if (otelProps.testLatestDeps) {
+    // this dependency is needed for the slf4j->log4j test
+    testImplementation("org.apache.logging.log4j:log4j-slf4j2-impl:2.+")
+    testCompileOnly("biz.aQute.bnd:biz.aQute.bnd.annotation:7.0.0")
+    testCompileOnly("com.google.errorprone:error_prone_annotations")
+  } else {
+    // log4j 2.17 doesn't have an slf4j2 bridge
+    testImplementation("org.apache.logging.log4j:log4j-slf4j-impl:2.17.0")
+    testImplementation("org.slf4j:slf4j-api") {
+      version {
+        strictly("1.7.36")
+      }
+    }
+  }
+
+  // this is needed for the async logging test
+  testLibrary("com.lmax:disruptor:3.4.2")
+}
+
+testing.suites {
+  executions("test") {
+    configureDefault {
+      jvmArgs(
+        "-Dotel.instrumentation.log4j-appender.experimental.mdc-attributes.included=key1,key2,exact,prefix.*,single?,excluded*,otel.event.name",
+        "-Dotel.instrumentation.log4j-appender.experimental.mdc-attributes.excluded=prefix.secret,excluded*",
+        "-Dotel.instrumentation.common.logging.structured-attributes.included=key1,key2,order-*,user-?",
+        "-Dotel.instrumentation.common.logging.structured-attributes.excluded=*-secret",
+      )
+    }
+    configureEach {
+      // TODO run tests both with and without experimental log attributes
+      jvmArgs("-Dotel.instrumentation.log4j-appender.experimental-log-attributes=true")
+      jvmArgs("-Dotel.instrumentation.log4j-appender.experimental.capture-code-attributes=true")
+      jvmArgs("-Dotel.instrumentation.log4j-appender.experimental.capture-marker-attribute=true")
+
+      if (otelProps.denyUnsafe) {
+        enabled = false
+      }
+    }
+    register("Async") {
+      jvmArgs(
+        "-DLog4j2.contextSelector=org.apache.logging.log4j.core.async.AsyncLoggerContextSelector",
+        "-Dotel.instrumentation.log4j-appender.experimental.mdc-attributes.included=key1,key2,exact,prefix.*,single?,excluded*,otel.event.name",
+        "-Dotel.instrumentation.log4j-appender.experimental.mdc-attributes.excluded=prefix.secret,excluded*",
+        "-Dotel.instrumentation.common.logging.structured-attributes.included=key1,key2,order-*,user-?",
+        "-Dotel.instrumentation.common.logging.structured-attributes.excluded=*-secret",
+      )
+    }
+    register("MdcAttributeExclusionsOnly") {
+      filter.includeTestsMatching("*Log4jMdcSelectorTest")
+
+      jvmArgs("-Dotel.instrumentation.log4j-appender.experimental.mdc-attributes.excluded=prefix.secret")
+      systemProperty("test.mdcExclusionsOnly", "true")
+    }
+    register("StructuredAttributesExcludeOnly") {
+      filter.includeTestsMatching("*Log4jMapMessageSelectorTest")
+
+      jvmArgs("-Dotel.instrumentation.common.logging.structured-attributes.excluded=*-secret")
+      systemProperty("testMapMessageConfiguration", "exclude-only")
+    }
+    register("StructuredAttributesExcludedAll") {
+      filter.includeTestsMatching("*Log4jMapMessageSelectorTest")
+
+      jvmArgs("-Dotel.instrumentation.common.logging.structured-attributes.excluded=*")
+      systemProperty("testMapMessageConfiguration", "none")
+    }
+  }
+}
+
+configurations {
+  testImplementation {
+    // this is needed for the slf4j->log4j test
+    exclude("ch.qos.logback", "logback-classic")
+  }
+}

@@ -1,0 +1,9 @@
+display_name: JAX-WS
+description: >
+  This instrumentation enables controller spans for JAX-WS Provider implementations (controller
+  spans are disabled by default).
+library_link: https://github.com/jakartaee/jax-ws-api
+features:
+  - CONTROLLER_SPANS
+configurations:
+  - ref: common.controller-telemetry.enabled

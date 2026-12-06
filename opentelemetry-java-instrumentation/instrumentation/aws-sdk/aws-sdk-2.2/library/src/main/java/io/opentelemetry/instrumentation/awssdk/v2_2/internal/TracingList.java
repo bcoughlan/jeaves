@@ -1,0 +1,114 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.instrumentation.awssdk.v2_2.internal;
+
+import io.opentelemetry.context.Context;
+import io.opentelemetry.instrumentation.api.instrumenter.Instrumenter;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import javax.annotation.Nullable;
+import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
+import software.amazon.awssdk.services.sqs.model.Message;
+
+/**
+ * This class is internal and is hence not for public use. Its APIs are unstable and can change at
+ * any time.
+ */
+public final class TracingList extends ArrayList<Message> {
+  private static final long serialVersionUID = 1L;
+
+  private final Instrumenter<SqsProcessRequest, Response> instrumenter;
+  private final ExecutionAttributes request;
+  private final Response response;
+  private final TracingExecutionInterceptor config;
+  private final IdentityHashMap<Message, SqsMessage> tracingMessages;
+  @Nullable private final Context processParentContext;
+  private final AtomicBoolean firstIterator = new AtomicBoolean(true);
+  private volatile boolean processingOwnedOutsideSqsSdk;
+
+  public static TracingList wrap(
+      List<Message> messages,
+      List<SqsMessage> tracingMessages,
+      Instrumenter<SqsProcessRequest, Response> instrumenter,
+      ExecutionAttributes request,
+      Response response,
+      TracingExecutionInterceptor config,
+      @Nullable Context processParentContext) {
+    return new TracingList(
+        messages, tracingMessages, instrumenter, request, response, config, processParentContext);
+  }
+
+  private TracingList(
+      List<Message> messages,
+      List<SqsMessage> tracingMessages,
+      Instrumenter<SqsProcessRequest, Response> instrumenter,
+      ExecutionAttributes request,
+      Response response,
+      TracingExecutionInterceptor config,
+      @Nullable Context processParentContext) {
+    super(messages);
+    this.instrumenter = instrumenter;
+    this.request = request;
+    this.response = response;
+    this.config = config;
+    this.processParentContext = processParentContext;
+    this.tracingMessages = new IdentityHashMap<>();
+    for (int i = 0; i < messages.size(); i++) {
+      this.tracingMessages.put(messages.get(i), tracingMessages.get(i));
+    }
+  }
+
+  public void markProcessingOwnedOutsideSqsSdk() {
+    processingOwnedOutsideSqsSdk = true;
+  }
+
+  boolean isProcessingOwnedOutsideSqsSdk() {
+    return processingOwnedOutsideSqsSdk;
+  }
+
+  @Override
+  public Iterator<Message> iterator() {
+    Iterator<Message> delegate = super.iterator();
+    return firstIterator.getAndSet(false) && !processingOwnedOutsideSqsSdk
+        ? TracingIterator.wrap(delegate, this)
+        : delegate;
+  }
+
+  @Override
+  public void forEach(Consumer<? super Message> action) {
+    iterator().forEachRemaining(action);
+  }
+
+  public Instrumenter<SqsProcessRequest, Response> getInstrumenter() {
+    return instrumenter;
+  }
+
+  public ExecutionAttributes getRequest() {
+    return request;
+  }
+
+  public Response getResponse() {
+    return response;
+  }
+
+  public TracingExecutionInterceptor getConfig() {
+    return config;
+  }
+
+  @Nullable
+  public SqsMessage getTracingMessage(Message message) {
+    return tracingMessages.get(message);
+  }
+
+  @Nullable
+  public Context getProcessParentContext() {
+    return processParentContext;
+  }
+}

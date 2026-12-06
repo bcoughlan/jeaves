@@ -1,0 +1,44 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.instrumentation.runtimetelemetry;
+
+import static io.opentelemetry.instrumentation.runtimetelemetry.internal.Constants.UNIT_CLASSES;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+class JfrClassesLoadedCountTest {
+
+  @RegisterExtension final JfrExtension jfrExtension = new JfrExtension("jvm.class.*");
+
+  @Test
+  void shouldHaveJfrLoadedClassesCountEvents() throws InterruptedException {
+    Thread.sleep(2000);
+
+    jfrExtension.waitAndAssertMetrics(
+        metric ->
+            metric
+                .hasName("jvm.class.loaded")
+                .hasDescription("Number of classes loaded since JVM start.")
+                .hasUnit(UNIT_CLASSES)
+                .hasLongSumPointsSatisfying(
+                    point -> point.hasValueSatisfying(v -> v.isGreaterThanOrEqualTo(0))),
+        metric ->
+            metric
+                .hasName("jvm.class.count")
+                .hasDescription("Number of classes currently loaded.")
+                .hasUnit(UNIT_CLASSES)
+                .hasLongSumPointsSatisfying(
+                    point -> point.hasValueSatisfying(v -> v.isGreaterThanOrEqualTo(0))),
+        metric ->
+            metric
+                .hasName("jvm.class.unloaded")
+                .hasDescription("Number of classes unloaded since JVM start.")
+                .hasUnit(UNIT_CLASSES)
+                .hasLongSumPointsSatisfying(
+                    point -> point.hasValueSatisfying(v -> v.isGreaterThanOrEqualTo(0))));
+  }
+}

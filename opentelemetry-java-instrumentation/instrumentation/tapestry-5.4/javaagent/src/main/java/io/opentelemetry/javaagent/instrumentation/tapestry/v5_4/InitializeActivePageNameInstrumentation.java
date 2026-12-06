@@ -1,0 +1,68 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.tapestry.v5_4;
+
+import static io.opentelemetry.instrumentation.api.semconv.http.HttpServerRouteSource.CONTROLLER;
+import static io.opentelemetry.javaagent.instrumentation.tapestry.v5_4.TapestryServerSpanNaming.serverSpanName;
+import static net.bytebuddy.matcher.ElementMatchers.isPublic;
+import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
+
+import io.opentelemetry.context.Context;
+import io.opentelemetry.instrumentation.api.semconv.http.HttpServerRoute;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
+import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
+import net.bytebuddy.asm.Advice;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.matcher.ElementMatcher;
+import org.apache.tapestry5.services.ComponentEventRequestParameters;
+import org.apache.tapestry5.services.PageRenderRequestParameters;
+
+class InitializeActivePageNameInstrumentation implements TypeInstrumentation {
+
+  @Override
+  public ElementMatcher<TypeDescription> typeMatcher() {
+    return named("org.apache.tapestry5.services.InitializeActivePageName");
+  }
+
+  @Override
+  public void transform(TypeTransformer transformer) {
+    transformer.applyAdviceToMethod(
+        isPublic()
+            .and(named("handleComponentEvent"))
+            .and(
+                takesArgument(
+                    0, named("org.apache.tapestry5.services.ComponentEventRequestParameters"))),
+        getClass().getName() + "$HandleComponentEventAdvice");
+    transformer.applyAdviceToMethod(
+        isPublic()
+            .and(named("handlePageRender"))
+            .and(
+                takesArgument(
+                    0, named("org.apache.tapestry5.services.PageRenderRequestParameters"))),
+        getClass().getName() + "$HandlePageRenderAdvice");
+  }
+
+  @SuppressWarnings("unused")
+  public static class HandleComponentEventAdvice {
+
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static void onEnter(@Advice.Argument(0) ComponentEventRequestParameters parameters) {
+      HttpServerRoute.update(
+          Context.current(), CONTROLLER, serverSpanName(), parameters.getActivePageName());
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static class HandlePageRenderAdvice {
+
+    @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
+    public static void onEnter(@Advice.Argument(0) PageRenderRequestParameters parameters) {
+      HttpServerRoute.update(
+          Context.current(), CONTROLLER, serverSpanName(), parameters.getLogicalPageName());
+    }
+  }
+}

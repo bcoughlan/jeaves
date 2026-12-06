@@ -1,0 +1,16 @@
+display_name: JAX-RS 2.x
+description: >
+  This instrumentation enriches HTTP server spans with route information, and enables controller
+  spans for JAX-RS annotated methods (controller spans are disabled by default).
+library_link: https://javaee.github.io/javaee-spec/javadocs/javax/ws/rs/package-summary.html
+features:
+  - HTTP_ROUTE
+  - CONTROLLER_SPANS
+disabled_by_default: true
+configurations:
+  - ref: common.controller-telemetry.enabled
+  - name: otel.instrumentation.jaxrs.experimental-span-attributes
+    declarative_name: java.jaxrs.experimental_span_attributes/development
+    type: boolean
+    description: Enables the experimental `jaxrs.canceled` span attribute.
+    default: false

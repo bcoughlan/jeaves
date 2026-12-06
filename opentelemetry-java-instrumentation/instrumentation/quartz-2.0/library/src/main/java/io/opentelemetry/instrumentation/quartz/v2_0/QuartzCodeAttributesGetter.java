@@ -1,0 +1,22 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.instrumentation.quartz.v2_0;
+
+import io.opentelemetry.instrumentation.api.semconv.code.CodeAttributesGetter;
+import org.quartz.JobExecutionContext;
+
+final class QuartzCodeAttributesGetter implements CodeAttributesGetter<JobExecutionContext> {
+
+  @Override
+  public Class<?> getCodeClass(JobExecutionContext jobExecutionContext) {
+    return jobExecutionContext.getJobDetail().getJobClass();
+  }
+
+  @Override
+  public String getCodeMethodName(JobExecutionContext jobExecutionContext) {
+    return "execute";
+  }
+}

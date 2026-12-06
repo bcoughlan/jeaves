@@ -1,0 +1,10 @@
+display_name: Grails
+description: >
+  This instrumentation enriches HTTP server spans with route information, and enables controller
+  spans for Grails applications (controller spans are disabled by default).
+features:
+  - HTTP_ROUTE
+  - CONTROLLER_SPANS
+library_link: https://grails.apache.org/
+configurations:
+  - ref: common.controller-telemetry.enabled

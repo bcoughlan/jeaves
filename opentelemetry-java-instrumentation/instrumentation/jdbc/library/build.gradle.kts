@@ -1,0 +1,82 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import io.opentelemetry.instrumentation.gradle.executions
+
+plugins {
+  id("com.gradleup.shadow")
+  id("otel.library-instrumentation")
+}
+
+dependencies {
+  compileOnly("com.google.auto.value:auto-value-annotations")
+  annotationProcessor("com.google.auto.value:auto-value")
+
+  testImplementation(project(":instrumentation:jdbc:testing"))
+
+  testLibrary("com.h2database:h2:1.3.169")
+  testLibrary("org.apache.derby:derby:10.6.1.0")
+  testLibrary("org.hsqldb:hsqldb:2.0.0")
+  testLibrary("org.xerial:sqlite-jdbc:3.53.1.0")
+  testLibrary("com.mysql:mysql-connector-j:9.3.0")
+
+  testLibrary("org.apache.tomcat:tomcat-jdbc:7.0.19")
+  testLibrary("org.apache.tomcat:tomcat-juli:7.0.19") // tomcat jdbc needs this
+  testLibrary("com.zaxxer:HikariCP:2.4.0")
+  testLibrary("com.mchange:c3p0:0.9.5")
+
+  // some classes in earlier versions of derby were split out into derbytools in later versions
+  latestDepTestLibrary("org.apache.derby:derbytools:latest.release")
+}
+
+tasks {
+  // We cannot use "--release" javac option here because that will forbid using apis that were added
+  // in later versions. In JDBC wrappers we wish to implement delegation for methods that are not
+  // present in jdk8.
+  compileJava {
+    sourceCompatibility = "1.8"
+    targetCompatibility = "1.8"
+    options.release.set(null as Int?)
+  }
+
+  shadowJar {
+    dependencies {
+      // including only current module excludes its transitive dependencies
+      include(project(":instrumentation:jdbc:library"))
+    }
+    // rename classes that are included in :instrumentation:jdbc:bootstrap
+    relocate("io.opentelemetry.instrumentation.jdbc.internal.dbinfo", "io.opentelemetry.javaagent.bootstrap.jdbc")
+  }
+
+  // this will be included in javaagent module
+  register<Copy>("extractShadowJarJavaagent") {
+    dependsOn(shadowJar)
+    from(zipTree(shadowJar.get().archiveFile))
+    into("build/extracted/shadow-javaagent")
+    exclude("META-INF/**")
+    exclude("io/opentelemetry/javaagent/bootstrap/**")
+  }
+
+  // this will be included in bootstrap module
+  register<Copy>("extractShadowJarBootstrap") {
+    dependsOn(shadowJar)
+    from(zipTree(shadowJar.get().archiveFile))
+    into("build/extracted/shadow-bootstrap")
+    include("io/opentelemetry/javaagent/bootstrap/**")
+  }
+}
+
+testing.suites {
+  executions("test") {
+    configureEach {
+      systemProperty("testLatestDeps", otelProps.testLatestDeps)
+      jvmArgs("-Dotel.instrumentation.jdbc.experimental.transaction.enabled=true")
+    }
+
+    register("ExceptionSignalLogs") {
+      jvmArgs("-Dotel.semconv.exception.signal.preview=logs")
+    }
+  }
+}

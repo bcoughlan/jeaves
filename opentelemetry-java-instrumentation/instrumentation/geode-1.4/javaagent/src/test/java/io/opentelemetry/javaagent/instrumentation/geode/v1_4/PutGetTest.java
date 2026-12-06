@@ -1,0 +1,420 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.geode.v1_4;
+
+import static io.opentelemetry.instrumentation.testing.junit.db.DbClientMetricsTestUtil.assertDurationMetric;
+import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.equalTo;
+import static io.opentelemetry.semconv.DbAttributes.DB_COLLECTION_NAME;
+import static io.opentelemetry.semconv.DbAttributes.DB_OPERATION_NAME;
+import static io.opentelemetry.semconv.DbAttributes.DB_QUERY_TEXT;
+import static io.opentelemetry.semconv.DbAttributes.DB_SYSTEM_NAME;
+import static io.opentelemetry.semconv.ServerAttributes.SERVER_ADDRESS;
+import static io.opentelemetry.semconv.ServerAttributes.SERVER_PORT;
+import static io.opentelemetry.semconv.incubating.DbIncubatingAttributes.DbSystemNameIncubatingValues.GEODE;
+import static java.util.Collections.emptyMap;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.instrumentation.testing.internal.AutoCleanupExtension;
+import io.opentelemetry.instrumentation.testing.junit.AgentInstrumentationExtension;
+import io.opentelemetry.instrumentation.testing.junit.InstrumentationExtension;
+import java.nio.file.Path;
+import java.util.stream.Stream;
+import org.apache.geode.cache.Region;
+import org.apache.geode.cache.client.ClientCache;
+import org.apache.geode.cache.client.ClientCacheFactory;
+import org.apache.geode.cache.client.ClientRegionFactory;
+import org.apache.geode.cache.client.ClientRegionShortcut;
+import org.apache.geode.cache.client.PoolFactory;
+import org.apache.geode.cache.client.PoolManager;
+import org.apache.geode.cache.query.QueryException;
+import org.apache.geode.cache.query.SelectResults;
+import org.apache.geode.pdx.PdxReader;
+import org.apache.geode.pdx.PdxSerializable;
+import org.apache.geode.pdx.PdxWriter;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+@SuppressWarnings("deprecation") // using deprecated semconv
+class PutGetTest {
+  private static final String SERVER_HOST = "localhost";
+
+  @RegisterExtension
+  private static final InstrumentationExtension testing = AgentInstrumentationExtension.create();
+
+  @RegisterExtension
+  private static final AutoCleanupExtension cleanup = AutoCleanupExtension.create();
+
+  private static ClientCache cache;
+  private static Region<Object, Object> region;
+  private static int serverPort;
+
+  @BeforeAll
+  static void setUp(@TempDir Path tempDir) {
+    // Geode 2.x does not publish a Docker image, so run the resolved test version in a child JVM.
+    GeodeServerProcess geodeServer = GeodeServerProcess.start(tempDir);
+    cleanup.deferAfterAll(geodeServer);
+    serverPort = geodeServer.getPort();
+
+    cache = new ClientCacheFactory().addPoolServer(SERVER_HOST, serverPort).create();
+    cleanup.deferAfterAll(cache);
+
+    ClientRegionFactory<Object, Object> regionFactory =
+        cache.createClientRegionFactory(ClientRegionShortcut.PROXY);
+    region = regionFactory.create("test-region");
+  }
+
+  private static Stream<Arguments> provideParameters() {
+    return Stream.of(
+        Arguments.of("Hello", "World"),
+        Arguments.of("Humpty", "Dumpty"),
+        Arguments.of(Integer.valueOf(1), "One"),
+        Arguments.of("One", Integer.valueOf(1)));
+  }
+
+  private static Stream<Arguments> sanitizationQueries() {
+    return Stream.of(
+        Arguments.of(
+            "SELECT * FROM /test-region p WHERE p.expDate = '10/2020'",
+            "SELECT * FROM /test-region p WHERE p.expDate = ?"),
+        Arguments.of(
+            "SELECT * FROM /test-region p WHERE p.cardNumber = '1234432156788765'"
+                + " AND p.expDate = '10/2020'",
+            "SELECT * FROM /test-region p WHERE p.cardNumber = ? AND p.expDate = ?"),
+        Arguments.of(
+            "SELECT * FROM /test-region p WHERE p.\"cardNumber\" = '1234432156788765'",
+            "SELECT * FROM /test-region p WHERE p.\"cardNumber\" = ?"));
+  }
+
+  @Test
+  void testDurationMetric() {
+    region.put("key", "value");
+
+    assertDurationMetric(
+        testing,
+        "io.opentelemetry.geode-1.4",
+        DB_SYSTEM_NAME,
+        DB_COLLECTION_NAME,
+        DB_OPERATION_NAME,
+        SERVER_ADDRESS,
+        SERVER_PORT);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 2})
+  void testConfiguredEndpointTargets(int serverCount) {
+    PoolFactory poolFactory = PoolManager.createFactory();
+    if (serverCount == 0) {
+      poolFactory.addLocator(SERVER_HOST, 1);
+    }
+    for (int i = 0; i < serverCount; i++) {
+      poolFactory.addServer(SERVER_HOST, serverPort + i);
+    }
+    String suffix = Integer.toString(serverCount);
+    poolFactory.create("test-pool-" + suffix);
+
+    ClientRegionFactory<Object, Object> regionFactory =
+        cache.createClientRegionFactory(ClientRegionShortcut.PROXY);
+    regionFactory.setPoolName("test-pool-" + suffix);
+    Region<Object, Object> testRegion = regionFactory.create("test-region-" + suffix);
+
+    testRegion.putAll(emptyMap());
+
+    String target;
+    if (serverCount == 0) {
+      target = SERVER_HOST + ":1";
+    } else {
+      target = SERVER_HOST + ":" + serverPort + "," + SERVER_HOST + ":" + (serverPort + 1);
+    }
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(span ->
+            span.hasName("putAll test-region-" + suffix)
+                .hasKind(SpanKind.CLIENT)
+                .hasAttributesSatisfyingExactly(
+                    equalTo(DB_SYSTEM_NAME, GEODE),
+                    equalTo(DB_COLLECTION_NAME, "test-region-" + suffix),
+                    equalTo(DB_OPERATION_NAME, "putAll"),
+                    equalTo(SERVER_ADDRESS, target))));
+
+    assertDurationMetric(
+        testing,
+        "io.opentelemetry.geode-1.4",
+        DB_SYSTEM_NAME,
+        DB_COLLECTION_NAME,
+        DB_OPERATION_NAME,
+        SERVER_ADDRESS);
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideParameters")
+  void testPutAndGet(Object key, Object value) {
+    Object cacheValue =
+        testing.runWithSpan(
+            "someTrace",
+            () -> {
+              region.clear();
+              region.put(key, value);
+              return region.get(key);
+            });
+    assertThat(cacheValue).isEqualTo(value);
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("someTrace").hasKind(SpanKind.INTERNAL),
+            span ->
+                span.hasName("clear test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "clear"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("put test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "put"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("get test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "get"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideParameters")
+  void testPutAndRemove(Object key, Object value) {
+    testing.runWithSpan(
+        "someTrace",
+        () -> {
+          region.clear();
+          region.put(key, value);
+          region.remove(key);
+        });
+    assertThat(region.isEmptyOnServer()).isTrue();
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("someTrace").hasKind(SpanKind.INTERNAL),
+            span ->
+                span.hasName("clear test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "clear"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("put test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "put"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("remove test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "remove"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideParameters")
+  void testQuery(Object key, Object value) throws QueryException {
+    SelectResults<Object> cacheValue =
+        testing.runWithSpan(
+            "someTrace",
+            () -> {
+              region.clear();
+              region.put(key, value);
+              return region.query("SELECT * FROM /test-region");
+            });
+    assertThat(cacheValue).hasSize(1);
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("someTrace").hasKind(SpanKind.INTERNAL),
+            span ->
+                span.hasName("clear test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "clear"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("put test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "put"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("query test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "query"),
+                        equalTo(DB_QUERY_TEXT, "SELECT * FROM /test-region"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideParameters")
+  void testExistsValue(Object key, Object value) throws QueryException {
+    boolean cacheValue =
+        testing.runWithSpan(
+            "someTrace",
+            () -> {
+              region.clear();
+              region.put(key, value);
+              return region.existsValue("SELECT * FROM /test-region");
+            });
+    assertThat(cacheValue).isTrue();
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("someTrace").hasKind(SpanKind.INTERNAL),
+            span ->
+                span.hasName("clear test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "clear"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("put test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "put"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("existsValue test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "existsValue"),
+                        equalTo(DB_QUERY_TEXT, "SELECT * FROM /test-region"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("sanitizationQueries")
+  void shouldSanitizeGeodeQuery(String query, String sanitizedQuery) throws QueryException {
+    Card value = new Card("1234432156788765", "10/2020");
+    SelectResults<Object> results =
+        testing.runWithSpan(
+            "someTrace",
+            () -> {
+              region.clear();
+              region.put(1, value);
+              return region.query(query);
+            });
+
+    assertThat(results.asList()).singleElement().usingRecursiveComparison().isEqualTo(value);
+    testing.waitAndAssertTraces(trace ->
+        trace.hasSpansSatisfyingExactly(
+            span -> span.hasName("someTrace").hasKind(SpanKind.INTERNAL),
+            span ->
+                span.hasName("clear test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "clear"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("put test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "put"),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort)),
+            span ->
+                span.hasName("query test-region")
+                    .hasKind(SpanKind.CLIENT)
+                    .hasAttributesSatisfyingExactly(
+                        equalTo(DB_SYSTEM_NAME, GEODE),
+                        equalTo(DB_COLLECTION_NAME, "test-region"),
+                        equalTo(DB_OPERATION_NAME, "query"),
+                        equalTo(DB_QUERY_TEXT, sanitizedQuery),
+                        equalTo(SERVER_ADDRESS, SERVER_HOST),
+                        equalTo(SERVER_PORT, serverPort))));
+  }
+
+  public static class Card implements PdxSerializable {
+    private String cardNumber;
+    private String expDate;
+
+    public Card() {}
+
+    public Card(String cardNumber, String expDate) {
+      this.cardNumber = cardNumber;
+      this.expDate = expDate;
+    }
+
+    public String getCardNumber() {
+      return cardNumber;
+    }
+
+    public void setCardNumber(String cardNumber) {
+      this.cardNumber = cardNumber;
+    }
+
+    public String getExpDate() {
+      return expDate;
+    }
+
+    public void setExpDate(String expDate) {
+      this.expDate = expDate;
+    }
+
+    @Override
+    public void toData(PdxWriter writer) {
+      writer.writeString("cardNumber", cardNumber);
+      writer.writeString("expDate", expDate);
+    }
+
+    @Override
+    public void fromData(PdxReader reader) {
+      cardNumber = reader.readString("cardNumber");
+      expDate = reader.readString("expDate");
+    }
+  }
+}

@@ -1,0 +1,22 @@
+description: >
+  This instrumentation adds trace context (trace ID, span ID, and trace flags) to Log4j's
+  ThreadContext, it does not emit any telemetry on its own.
+display_name: Log4j
+library_link: https://logging.apache.org/log4j/2.x/
+configurations:
+  - name: otel.instrumentation.log4j-context-data.add-baggage
+    declarative_name: java.log4j_context_data.add_baggage
+    description: >
+      Enables adding baggage entries to the Log4j ThreadContext, prefixed with "baggage.".
+    type: boolean
+    default: false
+  - ref: common.logging.trace-id-key
+  - ref: common.logging.span-id-key
+  - ref: common.logging.trace-flags-key
+  - name: otel.instrumentation.common.mdc.resource-attributes
+    declarative_name: java.common.mdc.resource_attributes
+    description: >
+      Specifies which resource attributes to add to the logging context as a comma-separated list
+      of attribute keys.
+    type: list
+    default: ''

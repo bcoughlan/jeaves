@@ -1,0 +1,46 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.javaagent.instrumentation.spring.jms.v2_0;
+
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.instrumentation.api.instrumenter.Instrumenter;
+import io.opentelemetry.javaagent.bootstrap.internal.ExperimentalConfig;
+import io.opentelemetry.javaagent.instrumentation.jms.common.v1_1.JmsInstrumenterFactory;
+import io.opentelemetry.javaagent.instrumentation.jms.common.v1_1.MessageWithDestination;
+
+public class SpringJmsSingletons {
+  private static final String INSTRUMENTATION_NAME = "io.opentelemetry.spring-jms-2.0";
+
+  public static final boolean RECEIVE_TELEMETRY_ENABLED =
+      ExperimentalConfig.get().messagingReceiveInstrumentationEnabled();
+  private static final Instrumenter<MessageWithDestination, Void> listenerInstrumenter;
+  private static final Instrumenter<MessageWithDestination, Void>
+      listenerInstrumenterWithConsumedMessages;
+  private static final Instrumenter<MessageWithDestination, Void> receiveInstrumenter;
+
+  static {
+    JmsInstrumenterFactory factory =
+        new JmsInstrumenterFactory(GlobalOpenTelemetry.get(), INSTRUMENTATION_NAME)
+            .setHeaders(ExperimentalConfig.get().getMessagingHeaders());
+
+    listenerInstrumenter = factory.createConsumerProcessInstrumenter(false);
+    listenerInstrumenterWithConsumedMessages = factory.createConsumerProcessInstrumenter(true);
+    receiveInstrumenter = factory.createConsumerReceiveInstrumenter();
+  }
+
+  public static Instrumenter<MessageWithDestination, Void> listenerInstrumenter(
+      boolean consumedMessagesRecorded) {
+    return consumedMessagesRecorded
+        ? listenerInstrumenter
+        : listenerInstrumenterWithConsumedMessages;
+  }
+
+  public static Instrumenter<MessageWithDestination, Void> receiveInstrumenter() {
+    return receiveInstrumenter;
+  }
+
+  private SpringJmsSingletons() {}
+}

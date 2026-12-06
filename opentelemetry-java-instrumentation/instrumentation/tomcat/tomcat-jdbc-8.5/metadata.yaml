@@ -1,0 +1,10 @@
+display_name: Tomcat JDBC
+description: >
+  This instrumentation enables database connection pool metrics for Tomcat JDBC. When no pool name
+  is explicitly configured, the JDBC URL and connection properties are used to derive
+  the pool name. The first available value among `db.namespace`, the configured endpoint
+  (`server.address[:server.port]`), and `db.system.name` is used. If none is available, `tomcat-jdbc`
+  is used.
+library_link: https://tomcat.apache.org/tomcat-8.5-doc/jdbc-pool.html
+semantic_conventions:
+  - DATABASE_POOL_METRICS

@@ -1,0 +1,67 @@
+import io.opentelemetry.instrumentation.gradle.unitTests
+
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.testcontainers-testing")
+}
+
+muzzle {
+  pass {
+    group.set("io.vertx")
+    module.set("vertx-sql-client")
+    versions.set("[5.0.0,)")
+    assertInverse.set(true)
+  }
+}
+
+otelJava {
+  minJavaVersionSupported.set(JavaVersion.VERSION_11)
+}
+
+sourceSets {
+  test {
+    java.srcDir(
+      if (otelProps.testLatestDeps) {
+        "src/testVersion5_1/java"
+      } else {
+        "src/testVersion5_0/java"
+      },
+    )
+  }
+}
+
+dependencies {
+  val version = "5.0.0"
+  library("io.vertx:vertx-sql-client:$version")
+  library("io.vertx:vertx-codegen:$version")
+
+  compileOnly(project(":muzzle")) // For @NoMuzzle
+
+  implementation(project(":instrumentation:vertx:vertx-sql-client:vertx-sql-client-common-4.0:javaagent"))
+
+  testInstrumentation(project(":instrumentation:jdbc:javaagent"))
+  testInstrumentation(project(":instrumentation:netty:netty-4.1:javaagent"))
+  testInstrumentation(project(":instrumentation:vertx:vertx-sql-client:vertx-sql-client-4.0:javaagent"))
+
+  testLibrary("io.vertx:vertx-pg-client:$version")
+  testLibrary("io.vertx:vertx-oracle-client:$version")
+  testLibrary("io.vertx:vertx-jdbc-client:$version")
+  testImplementation("io.agroal:agroal-pool:2.5")
+  testImplementation("org.hsqldb:hsqldb:2.3.4")
+}
+
+testing.suites {
+  unitTests {
+    dependencies {
+      implementation(project(":instrumentation:vertx:vertx-sql-client:vertx-sql-client-common-4.0:javaagent"))
+      implementation(project(":javaagent-extension-api"))
+      implementation("io.vertx:vertx-sql-client:5.0.0")
+    }
+  }
+}
+
+tasks {
+  withType<Test>().configureEach {
+    systemProperty("testLatestDeps", otelProps.testLatestDeps)
+  }
+}

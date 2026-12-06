@@ -1,0 +1,24 @@
+name: PR build Spring Boot images for smoke tests
+
+on:
+  pull_request:
+    paths:
+      - "smoke-tests/images/spring-boot/**"
+      - ".github/workflows/pr-smoke-test-spring-boot-images.yml"
+      - ".github/workflows/reusable-pr-smoke-test-images.yml"
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: $/.github/workflows/reusable-pr-smoke-test-images.yml
+    with:
+      project: ":smoke-tests:images:spring-boot"
+      cache-read-only: true

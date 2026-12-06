@@ -1,0 +1,24 @@
+display_name: Spring WebMVC
+description: >
+  This instrumentation enriches HTTP server spans with route information for Spring WebMVC 6.0+.
+  It also enables controller spans (controller spans are disabled by default) and view spans
+  (view spans are disabled by default).
+features:
+  - HTTP_ROUTE
+  - CONTROLLER_SPANS
+  - VIEW_SPANS
+library_link: https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/servlet/mvc/package-summary.html
+configurations:
+  - name: otel.instrumentation.spring-webmvc.experimental-span-attributes
+    declarative_name: java.spring_webmvc.experimental_span_attributes/development
+    type: boolean
+    default: false
+    description: >
+      Enables the capture of experimental span attributes `spring-webmvc.view.name` and
+      `spring-webmvc.view.type`.
+  - ref: common.controller-telemetry.enabled
+  - name: otel.instrumentation.common.view-telemetry.enabled
+    declarative_name: java.common.view_telemetry.enabled
+    description: Enables the creation of experimental view spans.
+    type: boolean
+    default: false

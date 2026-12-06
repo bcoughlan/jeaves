@@ -1,0 +1,52 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.instrumentation.awssdk.v1_11.internal;
+
+import com.amazonaws.Request;
+import io.opentelemetry.instrumentation.api.instrumenter.SpanNameExtractor;
+import java.util.concurrent.ConcurrentHashMap;
+
+class AwsSdkSpanNameExtractor implements SpanNameExtractor<Request<?>> {
+
+  private static final ClassValue<String> operationNameCache =
+      new ClassValue<String>() {
+        @Override
+        protected String computeValue(Class<?> type) {
+          String ret = type.getSimpleName();
+          if (!ret.endsWith("Request")) {
+            // Best effort check one parent to support implicit subclasses
+            ret = type.getSuperclass().getSimpleName();
+          }
+          if (ret.endsWith("Request")) {
+            ret = ret.substring(0, ret.length() - 7);
+          }
+          return ret;
+        }
+      };
+  private final NamesCache namesCache = new NamesCache();
+
+  @Override
+  public String extract(Request<?> request) {
+    return qualifiedOperation(
+        request.getServiceName(), operationName(request), request.getOriginalRequest().getClass());
+  }
+
+  static String operationName(Request<?> request) {
+    return operationNameCache.get(request.getOriginalRequest().getClass());
+  }
+
+  private String qualifiedOperation(String service, String operation, Class<?> requestClass) {
+    ConcurrentHashMap<String, String> cache = namesCache.get(requestClass);
+    return cache.computeIfAbsent(service, s -> s.replace("Amazon", "").trim() + '.' + operation);
+  }
+
+  static final class NamesCache extends ClassValue<ConcurrentHashMap<String, String>> {
+    @Override
+    protected ConcurrentHashMap<String, String> computeValue(Class<?> type) {
+      return new ConcurrentHashMap<>();
+    }
+  }
+}

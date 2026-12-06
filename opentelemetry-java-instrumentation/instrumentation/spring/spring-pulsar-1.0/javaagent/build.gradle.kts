@@ -1,0 +1,88 @@
+import io.opentelemetry.instrumentation.gradle.executions
+import io.opentelemetry.instrumentation.gradle.telemetryConfig
+
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.nullaway-conventions")
+  id("otel.testcontainers-testing")
+}
+
+muzzle {
+  pass {
+    group.set("org.springframework.pulsar")
+    module.set("spring-pulsar")
+    versions.set("[1.0.0,)")
+    assertInverse.set(true)
+    excludeInstrumentationName("pulsar-2.8")
+  }
+}
+
+dependencies {
+  library("org.springframework.pulsar:spring-pulsar:1.0.0")
+  implementation(project(":instrumentation:pulsar:pulsar-2.8:javaagent"))
+
+  testInstrumentation(project(":instrumentation:pulsar:pulsar-2.8:javaagent"))
+
+  testImplementation(project(":instrumentation:spring:spring-pulsar-1.0:testing"))
+
+  testLibrary("org.springframework.boot:spring-boot-starter-test:3.2.4")
+  testLibrary("org.springframework.boot:spring-boot-starter:3.2.4")
+
+  if (otelProps.testLatestDeps) {
+    testLibrary("org.springframework.boot:spring-boot-starter-pulsar:latest.release")
+  }
+}
+
+testing.suites {
+  register<JvmTestSuite>("testReceiveSpansDisabled") {
+    dependencies {
+      implementation(project(":instrumentation:spring:spring-pulsar-1.0:testing"))
+
+      val springBootVersion = baseVersion("3.2.4").orLatest()
+      val springPulsarVersion = baseVersion("1.0.0").orLatest()
+      implementation("org.springframework.boot:spring-boot-starter-test:$springBootVersion")
+      implementation("org.springframework.boot:spring-boot-starter:$springBootVersion")
+      if (otelProps.testLatestDeps) {
+        implementation("org.springframework.boot:spring-boot-starter-pulsar:$springPulsarVersion")
+      } else {
+        implementation("org.springframework.pulsar:spring-pulsar:$springPulsarVersion")
+      }
+    }
+  }
+
+  executions("testReceiveSpansDisabled") {
+    configureEach {
+      jvmArgs("-Dotel.instrumentation.common.messaging.experimental.receive-telemetry.enabled=false")
+      telemetryConfig("otel.instrumentation.pulsar.experimental-span-attributes", "true")
+    }
+  }
+
+  executions("test") {
+    configureDefault {
+      jvmArgs("-Dotel.instrumentation.pulsar.experimental-span-attributes=false")
+      telemetryConfig(
+        "otel.instrumentation.common.messaging.experimental.receive-telemetry.enabled",
+        "true",
+      )
+    }
+  }
+}
+
+tasks {
+  check {
+    dependsOn(
+      testing.suites,
+    )
+  }
+
+  if (otelProps.denyUnsafe) {
+    withType<Test>().configureEach {
+      enabled = false
+    }
+  }
+}
+
+// spring 6 requires java 17
+otelJava {
+  minJavaVersionSupported.set(JavaVersion.VERSION_17)
+}

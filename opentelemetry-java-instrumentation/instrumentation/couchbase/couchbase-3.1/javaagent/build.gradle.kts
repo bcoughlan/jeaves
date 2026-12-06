@@ -1,0 +1,47 @@
+import io.opentelemetry.instrumentation.gradle.executions
+import io.opentelemetry.instrumentation.gradle.telemetryConfig
+
+plugins {
+  id("otel.javaagent-instrumentation")
+  id("otel.nullaway-conventions")
+  id("otel.testcontainers-testing")
+}
+
+muzzle {
+  pass {
+    group.set("com.couchbase.client")
+    module.set("java-client")
+    versions.set("[3.1,3.2)")
+    assertInverse.set(true)
+  }
+}
+
+dependencies {
+  implementation(project(":instrumentation:couchbase:couchbase-common-3.0:javaagent"))
+  implementation(project(":instrumentation:couchbase:couchbase-common-3.1:javaagent"))
+  compileOnly(project(":muzzle")) // For @NoMuzzle
+
+  // 3.1.4 (instead of 3.1.0) needed for test stability and for compatibility with server versions that run on M1 processors
+  library("com.couchbase.client:java-client:3.1.4")
+
+  testInstrumentation(project(":instrumentation:couchbase:couchbase-2.0:javaagent"))
+  testInstrumentation(project(":instrumentation:couchbase:couchbase-3.0:javaagent"))
+  testInstrumentation(project(":instrumentation:couchbase:couchbase-3.2:javaagent"))
+  testImplementation("org.testcontainers:testcontainers-couchbase")
+
+  latestDepTestLibrary("com.couchbase.client:java-client:3.1.+") // see couchbase-3.2 module
+}
+
+testing.suites {
+  executions("test") {
+    configureEach {
+      systemProperty("testLatestDeps", otelProps.testLatestDeps)
+      if (otelProps.denyUnsafe) {
+        enabled = false
+      }
+    }
+    register("Experimental") {
+      telemetryConfig("otel.instrumentation.couchbase.emit-experimental-telemetry", "true")
+    }
+  }
+}

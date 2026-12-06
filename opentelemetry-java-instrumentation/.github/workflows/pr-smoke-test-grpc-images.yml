@@ -1,0 +1,24 @@
+name: PR build gRPC images for smoke tests
+
+on:
+  pull_request:
+    paths:
+      - "smoke-tests/images/grpc/**"
+      - ".github/workflows/pr-smoke-test-grpc-images.yml"
+      - ".github/workflows/reusable-pr-smoke-test-images.yml"
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: $/.github/workflows/reusable-pr-smoke-test-images.yml
+    with:
+      project: ":smoke-tests:images:grpc"
+      cache-read-only: true
